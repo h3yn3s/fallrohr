@@ -22,9 +22,6 @@ export async function PATCH({ request }) {
 	if (body.defaultView === 'grid' || body.defaultView === 'list') {
 		db.data.settings.defaultView = body.defaultView;
 	}
-	if (typeof body.showExperimental === 'boolean') {
-		db.data.settings.showExperimental = body.showExperimental;
-	}
 	if (typeof body.audioExtraction === 'boolean') {
 		db.data.settings.audioExtraction = body.audioExtraction;
 	}

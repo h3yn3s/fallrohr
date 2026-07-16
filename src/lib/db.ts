@@ -45,7 +45,6 @@ export interface Settings {
 	keepWatched: number;
 	maxResolution: number;
 	defaultView: 'grid' | 'list';
-	showExperimental: boolean;
 	audioExtraction: boolean;
 	audioBitrate: number;
 }
@@ -99,7 +98,6 @@ export async function getDb() {
 				keepWatched: 3,
 				maxResolution: 1080,
 				defaultView: 'grid' as const,
-				showExperimental: false,
 				audioExtraction: true,
 				audioBitrate: 192
 			},
@@ -113,13 +111,11 @@ export async function getDb() {
 			keepWatched: 3,
 			maxResolution: 1080,
 			defaultView: 'grid',
-			showExperimental: false,
 			audioExtraction: true,
 			audioBitrate: 192
 		};
-		dbInstance.data.settings.maxResolution ??= 1440;
+		dbInstance.data.settings.maxResolution ??= 1080;
 		dbInstance.data.settings.defaultView ??= 'grid';
-		dbInstance.data.settings.showExperimental ??= false;
 		dbInstance.data.settings.audioExtraction ??= true;
 		dbInstance.data.settings.audioBitrate ??= 192;
 		dbInstance.data.cronLog ??= [];

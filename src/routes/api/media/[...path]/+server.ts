@@ -55,15 +55,19 @@ export function GET({ params, request, url }) {
 		return error(403);
 	}
 
+	// Only serve known media types — the data dir also holds db.json etc.
+	const ext = filePath.slice(filePath.lastIndexOf('.'));
+	const contentType = MIME[ext];
+	if (!contentType) {
+		return error(404);
+	}
+
 	let stat;
 	try {
 		stat = statSync(filePath);
 	} catch {
 		return error(404);
 	}
-
-	const ext = filePath.slice(filePath.lastIndexOf('.'));
-	const contentType = MIME[ext] ?? 'application/octet-stream';
 	const downloadName = url.searchParams.get('download');
 
 	// Handle range requests for video/audio seeking

@@ -37,28 +37,6 @@
 
 	const bitrateOptions = [96, 128, 192, 256];
 
-	let backfilling = $state(false);
-	let backfillResult = $state<{
-		scanned: number;
-		extracted: number;
-		skipped: number;
-		failed: number;
-	} | null>(null);
-
-	async function runAudioBackfill() {
-		backfilling = true;
-		backfillResult = null;
-		try {
-			const res = await fetch('/api/audio/backfill', { method: 'POST' });
-			backfillResult = await res.json();
-			await invalidateAll();
-		} catch {
-			backfillResult = { scanned: 0, extracted: 0, skipped: 0, failed: 0 };
-		} finally {
-			backfilling = false;
-		}
-	}
-
 	async function updateYtdlp(channel: 'stable' | 'nightly') {
 		updating = true;
 		updateOutput = '';
@@ -134,10 +112,7 @@
 				<div class="stat-title">Audio tracks</div>
 				<div class="stat-value text-lg">{stats.audioCount}</div>
 				<div class="stat-desc">
-					{stats.audioSizeGB < 0.01 ? '<0.01' : stats.audioSizeGB.toFixed(2)} GB .m4a{stats.audioMissing >
-					0
-						? ` · ${stats.audioMissing} missing`
-						: ''}
+					{stats.audioSizeGB < 0.01 ? '<0.01' : stats.audioSizeGB.toFixed(2)} GB .m4a
 				</div>
 			</div>
 		</div>
@@ -168,18 +143,6 @@
 					List
 				</button>
 			</div>
-			<label class="flex cursor-pointer items-center justify-between">
-				<div>
-					<span class="text-sm">Show experimental features</span>
-					<p class="text-xs text-base-content/50">Adds an Experimental page to the navigation.</p>
-				</div>
-				<input
-					type="checkbox"
-					class="toggle toggle-primary toggle-sm"
-					checked={settings.showExperimental}
-					onchange={() => updateSetting('showExperimental', !settings.showExperimental)}
-				/>
-			</label>
 		</section>
 
 		<section class="flex flex-col gap-4">
@@ -235,26 +198,6 @@
 						</button>
 					{/each}
 				</div>
-			</div>
-			<div class="flex flex-wrap items-center gap-3">
-				<button
-					class="btn btn-sm btn-secondary"
-					disabled={backfilling || stats.audioMissing === 0}
-					onclick={runAudioBackfill}
-				>
-					{#if backfilling}
-						<span class="loading loading-xs loading-spinner"></span>
-					{/if}
-					{stats.audioMissing > 0 ? `Backfill ${stats.audioMissing} missing` : 'No missing audio'}
-				</button>
-				{#if backfillResult}
-					<span class="text-xs text-base-content/60">
-						Scanned {backfillResult.scanned} · extracted {backfillResult.extracted} · skipped {backfillResult.skipped}
-						{#if backfillResult.failed > 0}· <span class="text-error"
-								>failed {backfillResult.failed}</span
-							>{/if}
-					</span>
-				{/if}
 			</div>
 		</section>
 

@@ -5,6 +5,7 @@
 	import favicon from '$lib/assets/favicon.svg';
 	import { getQueue, setQueue, updateJob, type QueueJob } from '$lib/download-queue.svelte';
 	import Modal from '$lib/components/Modal.svelte';
+	import SearchModal from '$lib/components/SearchModal.svelte';
 
 	let { children, data } = $props();
 
@@ -20,6 +21,7 @@
 	let scrollRaf = 0;
 	let downloadModal = $state<Modal>();
 	let addModal = $state<Modal>();
+	let searchModal = $state<SearchModal>();
 
 	// --- Add video form ---
 	let addTab = $state<'url' | 'upload'>('url');
@@ -193,7 +195,6 @@
 		{ href: '/channels', label: 'Channels' },
 		{ href: '/library', label: 'Library' },
 		{ href: '/subscriptions', label: 'Subscriptions' },
-		...(data.showExperimental ? [{ href: '/experimental', label: 'Experimental' }] : []),
 		{ href: '/settings', label: 'Settings' }
 	]);
 
@@ -260,6 +261,25 @@
 				</div>
 			</div>
 			<div class="navbar-end gap-2">
+				<button
+					class="btn btn-square btn-ghost btn-sm"
+					aria-label="Search"
+					onclick={() => searchModal?.open()}
+				>
+					<svg
+						class="h-5 w-5"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.5"
+						viewBox="0 0 24 24"
+					>
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"
+						/>
+					</svg>
+				</button>
 				<div class="indicator mr-2">
 					{#if hasActive || hasError}
 						<span
@@ -308,6 +328,8 @@
 	</div>
 
 	{@render children()}
+
+	<SearchModal bind:this={searchModal} />
 
 	<Modal bind:this={downloadModal} boxClass="flex max-h-[80vh] max-w-2xl flex-col gap-2">
 		<div class="flex items-center justify-between">

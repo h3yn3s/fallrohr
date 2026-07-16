@@ -519,7 +519,7 @@ function runSingleVideo(job: DownloadJob) {
 		// Download video
 		const outPath = join(DOWNLOAD_DIR, `${videoId}.mp4`);
 		const db = await getDb();
-		const maxRes = db.data.settings.maxResolution || 1440;
+		const maxRes = db.data.settings.maxResolution || 1080;
 		const dlArgs = [
 			'-f',
 			`bestvideo[height<=${maxRes}]+bestaudio/best[height<=${maxRes}]/best`,

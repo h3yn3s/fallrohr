@@ -6,7 +6,6 @@ export async function load({ locals }) {
 	return {
 		authenticated: locals.authenticated,
 		authEnabled,
-		defaultView: db.data.settings.defaultView,
-		showExperimental: db.data.settings.showExperimental
+		defaultView: db.data.settings.defaultView
 	};
 }
