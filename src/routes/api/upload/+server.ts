@@ -6,6 +6,7 @@ import type { RequestHandler } from './$types';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { generateThumbnail, probeResolution, probeDuration } from '$lib/server/media';
 import { runCleanup } from '$lib/server/cleanup';
+import { enqueueConversion } from '$lib/server/convert';
 
 export const POST: RequestHandler = async ({ request }) => {
 	const formData = await request.formData();
@@ -85,6 +86,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	db.data.videos.push(meta);
 	await db.write();
 	await runCleanup();
+	if (db.data.settings.castConversion !== false) enqueueConversion(videoId);
 
 	return json({ id: videoId });
 };

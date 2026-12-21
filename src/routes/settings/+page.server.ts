@@ -2,6 +2,7 @@ import { readdirSync, statSync } from 'fs';
 import { execSync } from 'child_process';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { getConversionStatus } from '$lib/server/convert';
 
 declare const __APP_VERSION__: string;
 
@@ -19,26 +20,11 @@ function getLibrarySizeBytes(): number {
 	}
 }
 
-function getAudioStats(): { count: number; sizeBytes: number } {
-	try {
-		const files = readdirSync(DOWNLOAD_DIR);
-		const m4as = files.filter((f) => f.endsWith('.m4a'));
-		let sizeBytes = 0;
-		for (const file of m4as) {
-			sizeBytes += statSync(join(DOWNLOAD_DIR, file)).size;
-		}
-		return { count: m4as.length, sizeBytes };
-	} catch {
-		return { count: 0, sizeBytes: 0 };
-	}
-}
-
 async function loadSettings() {
 	const db = await getDb();
 	const localVideos = db.data.videos.filter((v) => v.local);
 	const feedCount = db.data.feedItems.length;
 	const librarySizeBytes = getLibrarySizeBytes();
-	const audio = getAudioStats();
 
 	let totalWatchedSec = 0;
 	let unwatchedDurationSec = 0;
@@ -71,9 +57,12 @@ async function loadSettings() {
 			librarySizeGB: librarySizeBytes / (1024 * 1024 * 1024),
 			totalWatchedSec,
 			unwatchedDurationSec,
-			audioCount: audio.count,
-			audioSizeGB: audio.sizeBytes / (1024 * 1024 * 1024)
-		}
+			castReady: localVideos.filter((v) => v.castStatus === 'ok').length
+		},
+		conversion: await getConversionStatus(),
+		failedConversions: localVideos
+			.filter((v) => v.castStatus === 'failed')
+			.map((v) => ({ id: v.id, title: v.title, error: v.castError ?? '' }))
 	};
 }
 

@@ -1,7 +1,6 @@
 import { json } from '@sveltejs/kit';
-import { unlinkSync } from 'fs';
-import { join } from 'path';
-import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { getDb } from '$lib/db';
+import { removeVideoFiles } from '$lib/server/cleanup';
 
 export async function DELETE({ params }) {
 	if (!/^[a-zA-Z0-9_-]+$/.test(params.id)) {
@@ -14,17 +13,8 @@ export async function DELETE({ params }) {
 		return json({ error: 'Not found' }, { status: 404 });
 	}
 
-	// Remove video + audio files, keep thumbnail and db entry
-	try {
-		unlinkSync(join(DOWNLOAD_DIR, `${params.id}.mp4`));
-	} catch {
-		// file may not exist
-	}
-	try {
-		unlinkSync(join(DOWNLOAD_DIR, `${params.id}.m4a`));
-	} catch {
-		// file may not exist
-	}
+	// Remove the video file, keep thumbnail and db entry
+	removeVideoFiles(params.id);
 
 	video.local = false;
 	await db.write();

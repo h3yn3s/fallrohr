@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getDb } from '$lib/db';
+import { scanLibrary, stopAll } from '$lib/server/convert';
 
 export async function GET() {
 	const db = await getDb();
@@ -22,13 +23,22 @@ export async function PATCH({ request }) {
 	if (body.defaultView === 'grid' || body.defaultView === 'list') {
 		db.data.settings.defaultView = body.defaultView;
 	}
-	if (typeof body.audioExtraction === 'boolean') {
-		db.data.settings.audioExtraction = body.audioExtraction;
+	if (typeof body.castConversion === 'boolean') {
+		db.data.settings.castConversion = body.castConversion;
 	}
-	if (typeof body.audioBitrate === 'number' && body.audioBitrate > 0) {
-		db.data.settings.audioBitrate = body.audioBitrate;
+	if (
+		typeof body.conversionThreads === 'number' &&
+		Number.isInteger(body.conversionThreads) &&
+		body.conversionThreads >= 1 &&
+		body.conversionThreads <= 16
+	) {
+		db.data.settings.conversionThreads = body.conversionThreads;
 	}
 
 	await db.write();
+
+	if (body.castConversion === true) await scanLibrary();
+	if (body.castConversion === false) stopAll();
+
 	return json(db.data.settings);
 }
