@@ -26,6 +26,8 @@ const TMP_SUFFIX = '.cast.tmp.mp4';
 const MAX_HEIGHT = 1080;
 const MAX_WIDTH = 1920;
 const MAX_FPS = 60;
+// H.264 level 4.2 (1080p60) is the highest every 1080p Chromecast decodes
+const MAX_LEVEL = 42;
 const OK_AUDIO = new Set(['aac', 'mp3']);
 const OK_PIX_FMT = new Set(['yuv420p', 'yuvj420p']);
 const OK_H264_PROFILES = new Set(['constrained baseline', 'baseline', 'main', 'high']);
@@ -35,6 +37,7 @@ export interface StreamInfo {
 		codec: string;
 		profile: string;
 		pixFmt: string;
+		level: number;
 		width: number;
 		height: number;
 		fps: number;
@@ -92,6 +95,7 @@ export function probeStreams(path: string): Promise<StreamInfo | null> {
 									codec: String(v.codec_name ?? ''),
 									profile: String(v.profile ?? '').toLowerCase(),
 									pixFmt: String(v.pix_fmt ?? ''),
+									level: Number(v.level ?? 0),
 									width: Number(v.width ?? 0),
 									height: Number(v.height ?? 0),
 									fps: parseFps((v.avg_frame_rate as string) || (v.r_frame_rate as string))
@@ -115,6 +119,7 @@ export function planConversion(info: StreamInfo): ConversionPlan {
 			v.codec === 'h264' &&
 			OK_H264_PROFILES.has(v.profile) &&
 			OK_PIX_FMT.has(v.pixFmt) &&
+			v.level <= MAX_LEVEL &&
 			v.height <= MAX_HEIGHT &&
 			v.width <= MAX_WIDTH &&
 			v.fps <= MAX_FPS + 0.5;
@@ -419,5 +424,5 @@ export function initConversion() {
 	process.once('sveltekit:shutdown', shutdown);
 	process.once('exit', shutdown);
 	// Give the server a moment to come up before starting heavy work
-	setTimeout(() => void scanLibrary(), 30000);
+	setTimeout(() => void scanLibrary(), 30000).unref();
 }

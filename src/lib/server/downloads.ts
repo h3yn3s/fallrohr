@@ -5,7 +5,7 @@ import { join } from 'path';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { runCleanup } from '$lib/server/cleanup';
 import { generateThumbnail, probeResolution } from '$lib/server/media';
-import { enqueueConversion } from '$lib/server/convert';
+import { enqueueConversion, cancelConversion } from '$lib/server/convert';
 
 type Listener = (event: string, data: string) => void;
 
@@ -498,6 +498,8 @@ function runSingleVideo(job: DownloadJob) {
 		if (job.metaOverrides?.uploadDate)
 			info.upload_date = job.metaOverrides.uploadDate.replace(/-/g, '');
 		job.videoId = videoId;
+		// A re-download replaces the file, so drop any conversion of the old one
+		cancelConversion(videoId);
 		job.title = info.title as string;
 		job.status = 'downloading';
 		jobUpdate(job);
