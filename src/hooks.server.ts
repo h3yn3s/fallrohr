@@ -4,7 +4,8 @@ import { startCron } from '$lib/server/cron';
 import { initConversion } from '$lib/server/convert';
 import { removeLegacyAudioFiles } from '$lib/server/cleanup';
 import { authEnabled, validateSession } from '$lib/server/auth';
-import { redirect, json, type Handle } from '@sveltejs/kit';
+import { initYoutube } from '$lib/server/youtube';
+import { redirect, json, type Handle, type ServerInit } from '@sveltejs/kit';
 
 declare const __APP_VERSION__: string;
 
@@ -14,6 +15,9 @@ if (!building) {
 	removeLegacyAudioFiles();
 	initConversion();
 }
+
+// Finishes before the first request, so no download can start during a hold
+export const init: ServerInit = initYoutube;
 
 const PUBLIC_PATHS = ['/login', '/_app/'];
 const PUBLIC_FILES = ['/sw.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];

@@ -3,6 +3,7 @@ import { enqueue, cancelJob, cancelAll, getQueue, getRecentLogs } from '$lib/ser
 import { getConversionStatus } from '$lib/server/convert';
 import { getFeedCheckStatus } from '$lib/server/cron';
 import { subscribe } from '$lib/server/events';
+import { getYoutubeBlock } from '$lib/server/youtube';
 
 let activeConnections = 0;
 
@@ -44,6 +45,7 @@ export function GET({ url }) {
 			send('queue', JSON.stringify(getQueue()));
 			send('logs', JSON.stringify(getRecentLogs()));
 			send('feeds', JSON.stringify(getFeedCheckStatus()));
+			send('youtube', JSON.stringify(getYoutubeBlock()));
 			void getConversionStatus().then((s) => send('conversion', JSON.stringify(s)));
 			// Keepalive every 15s to prevent proxy/browser timeouts
 			heartbeat = setInterval(() => {

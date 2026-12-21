@@ -111,6 +111,16 @@ export interface ConversionLists {
 	skipped: ConversionVideo[];
 }
 
+/** YouTube refused requests, so Fallrohr leaves it alone for a while */
+export interface YoutubeBlock {
+	since: string;
+	until: string;
+	/** Blocks in a row without a successful download in between */
+	strikes: number;
+	/** What yt-dlp reported */
+	reason: string;
+}
+
 export interface FeedCheckStatus {
 	running: boolean;
 	lastRunAt: string | null;

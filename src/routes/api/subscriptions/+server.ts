@@ -1,6 +1,17 @@
 import { json } from '@sveltejs/kit';
 import { spawn } from 'child_process';
 import { getDb, type Subscription } from '$lib/db';
+import {
+	findBlock,
+	getYoutubeBlock,
+	isYoutubeUrl,
+	reportBlock,
+	requestArgs,
+	startPause
+} from '$lib/server/youtube';
+
+const BLOCKED_MESSAGE =
+	'YouTube is blocking requests right now. Try again once the hold shown in the Jobs window is over.';
 
 export async function GET() {
 	const db = await getDb();
@@ -22,8 +33,11 @@ export async function POST({ request }) {
 		return json({ error: 'Invalid URL' }, { status: 400 });
 	}
 
+	const youtube = isYoutubeUrl(url);
+	if (youtube && getYoutubeBlock()) return json({ error: BLOCKED_MESSAGE }, { status: 503 });
+
 	// Use yt-dlp to resolve channel info
-	const info = await new Promise<{ channelId: string; channelName: string }>((resolve, reject) => {
+	const lookup = new Promise<{ channelId: string; channelName: string }>((resolve, reject) => {
 		const proc = spawn('yt-dlp', [
 			'--print',
 			'channel_id',
@@ -31,6 +45,7 @@ export async function POST({ request }) {
 			'channel',
 			'--playlist-items',
 			'1',
+			...requestArgs(url),
 			'--',
 			url
 		]);
@@ -52,11 +67,22 @@ export async function POST({ request }) {
 
 		proc.on('close', (code) => {
 			clearTimeout(timeout);
+			if (youtube) startPause();
 			if (code !== 0) return reject(new Error(err || 'yt-dlp failed'));
 			const lines = out.trim().split('\n');
 			resolve({ channelId: lines[0], channelName: lines[1] });
 		});
 	});
+
+	let info: Awaited<typeof lookup>;
+	try {
+		info = await lookup;
+	} catch (e) {
+		const reason = youtube && findBlock(String(e instanceof Error ? e.message : e).split('\n'));
+		if (!reason) throw e;
+		reportBlock(reason);
+		return json({ error: BLOCKED_MESSAGE }, { status: 503 });
+	}
 
 	const db = await getDb();
 

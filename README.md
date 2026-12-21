@@ -52,6 +52,7 @@ Older videos are cleaned up automatically when limits are exceeded.
 - add non-YouTube links too, if supported by yt-dlp
 - pick up watching where you left off
 - enable the optional [SponsorBlock](https://sponsor.ajay.app/) integration
+- space out requests to YouTube, and put downloads on hold for a few hours when YouTube blocks them (rate limit or bot check)
 - see running jobs and a history of every download, conversion, channel check and removed video in the Jobs window (kept in `activity.jsonl` in the data directory)
 - optional authentication if you expose the service to the web
 - PWA for mobile convenience
