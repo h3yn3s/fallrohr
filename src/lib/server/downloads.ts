@@ -178,7 +178,7 @@ export function cancelJob(jobId: number) {
 	markFinished(job);
 	jobLog(job, 'Cancelled.');
 	jobUpdate(job);
-	cleanupFiles(job.videoId);
+	void cleanupFiles(job.videoId);
 
 	if (wasActive) processNext();
 }
@@ -197,17 +197,22 @@ export function cancelAll() {
 		}
 		job.status = 'cancelled';
 		markFinished(job);
-		cleanupFiles(job.videoId);
+		void cleanupFiles(job.videoId);
 	}
 	processing = false;
 	emit('queue', getQueue());
 }
 
-function cleanupFiles(videoId?: string) {
+/** Remove what a cancelled or failed download left behind, but never a finished earlier one. */
+async function cleanupFiles(videoId?: string) {
 	if (!videoId) return;
+	const db = await getDb();
+	const keep = db.data.videos.some((v) => v.id === videoId && v.local)
+		? [`${videoId}.mp4`, `${videoId}.jpg`]
+		: [];
 	try {
 		for (const file of readdirSync(DOWNLOAD_DIR)) {
-			if (file.startsWith(videoId)) {
+			if (file.startsWith(videoId) && !keep.includes(file)) {
 				try {
 					unlinkSync(join(DOWNLOAD_DIR, file));
 				} catch {
@@ -316,7 +321,11 @@ function recordOutcome(job: DownloadJob) {
 		finishActivity(id, {
 			...common,
 			status: 'done',
-			summary: job.fileSize ? `Downloaded, ${formatBytes(job.fileSize)}.` : lines.at(-1),
+			summary: job.fileSize
+				? `Downloaded, ${formatBytes(job.fileSize)}.`
+				: job.videoId
+					? 'yt-dlp reported success, but no video file was found.'
+					: lines.at(-1),
 			diskDelta: job.fileSize
 		});
 	} else if (job.status === 'cancelled') {
