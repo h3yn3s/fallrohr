@@ -3,23 +3,14 @@
 	import { page } from '$app/state';
 	import './layout.css';
 	import favicon from '$lib/assets/favicon.svg';
-	import { getQueue, setQueue, updateJob, type QueueJob } from '$lib/download-queue.svelte';
+	import { connectJobs, jobs } from '$lib/jobs.svelte';
+	import JobsModal from '$lib/components/JobsModal.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import SearchModal from '$lib/components/SearchModal.svelte';
 
 	let { children, data } = $props();
 
-	// --- SSE connection ---
-	let es: EventSource | null = null;
-	let reconnect: ReturnType<typeof setTimeout> | null = null;
-	let alive = true;
-
-	const MAX_LOG_LINES = 200;
-	let jobLogs = $state<Record<number, string[]>>({});
-	let logEls = $state<Record<number, HTMLPreElement>>({});
-	let autoFollow = $state<Record<number, boolean>>({});
-	let scrollRaf = 0;
-	let downloadModal = $state<Modal>();
+	let jobsModal = $state<JobsModal>();
 	let addModal = $state<Modal>();
 	let searchModal = $state<SearchModal>();
 
@@ -105,89 +96,20 @@
 		}
 	}
 
-	function connectSSE() {
-		if (es || !alive) return;
-		es = new EventSource('/api/download');
-		es.addEventListener('queue', (e) => setQueue(JSON.parse(e.data)));
-		es.addEventListener('update', (e) => updateJob(JSON.parse(e.data)));
-		es.addEventListener('log', (e) => {
-			const { id, lines } = JSON.parse(e.data);
-			const existing = jobLogs[id] ?? [];
-			const combined = existing.concat(lines);
-			jobLogs[id] = combined.length > MAX_LOG_LINES ? combined.slice(-MAX_LOG_LINES) : combined;
-		});
-		es.addEventListener('error', () => {
-			es?.close();
-			es = null;
-			if (alive) reconnect = setTimeout(connectSSE, 3000);
-		});
-	}
-
 	const isLoginPage = $derived(page.url.pathname === '/login');
 
 	onMount(() => {
-		if (data.authenticated) connectSSE();
 		if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
-		return () => {
-			alive = false;
-			if (reconnect) clearTimeout(reconnect);
-			es?.close();
-			es = null;
-		};
+		if (data.authenticated) return connectJobs();
 	});
 
-	// --- Auto-scroll logs ---
-	function handleLogScroll(jobId: number) {
-		const el = logEls[jobId];
-		if (!el) return;
-		autoFollow[jobId] = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
-	}
-
-	$effect(() => {
-		const _trigger = jobLogs;
-		if (scrollRaf) cancelAnimationFrame(scrollRaf);
-		scrollRaf = requestAnimationFrame(() => {
-			for (const [id, el] of Object.entries(logEls)) {
-				if (autoFollow[Number(id)] !== false && el) el.scrollTop = el.scrollHeight;
-			}
-		});
-	});
-
-	// --- Download queue ---
-	const queue = $derived(getQueue());
-	const activeJobs = $derived(
-		queue.filter(
-			(j) => j.status === 'queued' || j.status === 'metadata' || j.status === 'downloading'
-		)
+	// --- Jobs badge ---
+	const hasError = $derived(jobs.queue.some((j) => j.status === 'error'));
+	const downloadCount = $derived(
+		jobs.queue.filter((j) => j.status !== 'done' && j.status !== 'cancelled').length
 	);
-	const hasActive = $derived(activeJobs.length > 0);
-	const hasError = $derived(queue.some((j) => j.status === 'error'));
-	const visibleJobs = $derived(
-		queue.filter((j) => j.status !== 'done' && j.status !== 'cancelled')
-	);
-
-	async function cancelJob(jobId: number) {
-		const wasLast = activeJobs.length === 1 && activeJobs[0].id === jobId;
-		await fetch(`/api/download?id=${jobId}`, { method: 'DELETE' });
-		if (wasLast) downloadModal?.close();
-	}
-
-	async function cancelAll() {
-		await fetch('/api/download', { method: 'DELETE' });
-		downloadModal?.close();
-	}
-
-	function statusLabel(status: string) {
-		const labels: Record<string, string> = {
-			queued: 'Queued',
-			metadata: 'Fetching info...',
-			downloading: 'Downloading',
-			done: 'Complete',
-			error: 'Failed',
-			cancelled: 'Cancelled'
-		};
-		return labels[status] ?? status;
-	}
+	const converting = $derived(!!jobs.conversion?.current && !jobs.conversion.paused);
+	const jobCount = $derived(downloadCount + (converting ? 1 : 0));
 
 	// --- Navigation ---
 	const navItems = $derived([
@@ -281,14 +203,20 @@
 					</svg>
 				</button>
 				<div class="indicator mr-2">
-					{#if hasActive || hasError}
+					{#if jobCount > 0}
 						<span
-							class="indicator-item badge animate-pulse badge-xs"
+							class="indicator-item badge badge-xs"
+							class:animate-pulse={downloadCount > 0}
 							class:badge-error={hasError}
-							class:badge-info={!hasError}>{visibleJobs.length}</span
+							class:badge-info={!hasError}>{jobCount}</span
 						>
 					{/if}
-					<button class="btn btn-square btn-ghost btn-sm" onclick={() => downloadModal?.open()}>
+					<button
+						class="btn btn-square btn-ghost btn-sm"
+						aria-label="Jobs"
+						title="Jobs"
+						onclick={() => jobsModal?.open()}
+					>
 						<svg
 							class="h-5 w-5"
 							fill="none"
@@ -331,74 +259,7 @@
 
 	<SearchModal bind:this={searchModal} />
 
-	<Modal bind:this={downloadModal} boxClass="flex max-h-[80vh] max-w-2xl flex-col gap-2">
-		<div class="flex items-center justify-between">
-			<h3 class="text-lg font-bold">Downloads</h3>
-			{#if activeJobs.length > 1}
-				<button class="btn text-error btn-ghost btn-xs" onclick={cancelAll}>Cancel all</button>
-			{/if}
-		</div>
-
-		{#if visibleJobs.length === 0}
-			<p class="py-4 text-center text-sm text-base-content/50">No active downloads.</p>
-		{/if}
-
-		{#each visibleJobs as job (job.id)}
-			<div class="rounded-box bg-base-200">
-				<div class="flex items-center gap-3 px-4 py-3">
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-sm font-medium">
-							{job.title ?? job.videoUrl}
-						</div>
-						<div class="text-xs text-base-content/60">
-							{statusLabel(job.status)}
-							{#if job.status === 'downloading'}
-								— {job.progress.toFixed(0)}%
-							{/if}
-						</div>
-					</div>
-					{#if job.status === 'queued'}
-						<span class="badge badge-ghost badge-sm">Queued</span>
-					{:else if job.status === 'metadata' || job.status === 'downloading'}
-						<span class="loading loading-xs loading-spinner"></span>
-					{:else if job.status === 'error'}
-						<span class="badge badge-sm badge-error">Error</span>
-					{/if}
-					{#if job.status !== 'done' && job.status !== 'cancelled'}
-						<button class="btn text-error btn-ghost btn-xs" onclick={() => cancelJob(job.id)}>
-							✕
-						</button>
-					{/if}
-				</div>
-				{#if job.status === 'downloading' || job.status === 'metadata'}
-					<div class="px-4 pb-3">
-						<progress class="progress progress-primary" value={job.progress} max="100"></progress>
-					</div>
-				{/if}
-				{#if jobLogs[job.id]?.length}
-					<div class="relative">
-						<pre
-							bind:this={logEls[job.id]}
-							onscroll={() => handleLogScroll(job.id)}
-							class="max-h-40 overflow-y-auto px-4 pb-3 text-xs whitespace-pre-wrap">{jobLogs[
-								job.id
-							].join('\n')}</pre>
-						{#if autoFollow[job.id] === false}
-							<button
-								class="btn absolute right-2 bottom-2 opacity-70 btn-ghost btn-xs"
-								onclick={() => {
-									autoFollow[job.id] = true;
-									logEls[job.id]?.scrollTo(0, logEls[job.id].scrollHeight);
-								}}
-							>
-								↓ Follow
-							</button>
-						{/if}
-					</div>
-				{/if}
-			</div>
-		{/each}
-	</Modal>
+	<JobsModal bind:this={jobsModal} />
 
 	<Modal bind:this={addModal} boxClass="flex max-w-lg flex-col gap-4">
 		<h3 class="text-lg font-bold">Add video</h3>

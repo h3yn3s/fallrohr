@@ -1,12 +1,19 @@
+import { building } from '$app/environment';
+import { initActivity } from '$lib/server/activity';
 import { startCron } from '$lib/server/cron';
 import { initConversion } from '$lib/server/convert';
 import { removeLegacyAudioFiles } from '$lib/server/cleanup';
 import { authEnabled, validateSession } from '$lib/server/auth';
 import { redirect, json, type Handle } from '@sveltejs/kit';
 
-startCron();
-removeLegacyAudioFiles();
-initConversion();
+declare const __APP_VERSION__: string;
+
+if (!building) {
+	initActivity(__APP_VERSION__);
+	startCron();
+	removeLegacyAudioFiles();
+	initConversion();
+}
 
 const PUBLIC_PATHS = ['/login', '/_app/'];
 const PUBLIC_FILES = ['/sw.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];

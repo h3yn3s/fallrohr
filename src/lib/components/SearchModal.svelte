@@ -2,7 +2,7 @@
 	import { afterNavigate, invalidateAll } from '$app/navigation';
 	import Modal from '$lib/components/Modal.svelte';
 	import VideoListItem from '$lib/components/VideoListItem.svelte';
-	import { getQueue } from '$lib/download-queue.svelte';
+	import { jobs } from '$lib/jobs.svelte';
 	import type { SearchResults, VideoHit } from '$lib/search-types';
 
 	let modal = $state<Modal>();
@@ -57,7 +57,7 @@
 	afterNavigate(() => modal?.close());
 
 	// Refresh results when a queued download finishes so items flip to downloaded
-	const queue = $derived(getQueue());
+	const queue = $derived(jobs.queue);
 	let seenDoneIds = new Set<number>();
 
 	$effect(() => {

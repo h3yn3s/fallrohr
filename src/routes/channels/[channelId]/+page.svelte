@@ -2,13 +2,13 @@
 	import { invalidateAll } from '$app/navigation';
 	import VideoCard from '$lib/components/VideoCard.svelte';
 	import VideoListItem from '$lib/components/VideoListItem.svelte';
-	import { getQueue } from '$lib/download-queue.svelte';
+	import { jobs } from '$lib/jobs.svelte';
 
 	let { data } = $props();
 
 	const viewMode = $derived(data.defaultView);
 
-	const queue = $derived(getQueue());
+	const queue = $derived(jobs.queue);
 	let seenDoneIds = new Set<number>();
 
 	$effect(() => {

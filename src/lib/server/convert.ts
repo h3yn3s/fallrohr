@@ -21,6 +21,16 @@ import { existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
 import { setPriority } from 'os';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { startActivity, finishActivity, recordActivity } from '$lib/server/activity';
+import { emit } from '$lib/server/events';
+import { formatBytes, formatSeconds } from '$lib/format';
+import type {
+	ConversionLists,
+	ConversionPlan,
+	ConversionStatus,
+	ConversionVideo,
+	CurrentConversion
+} from '$lib/job-types';
 
 const TMP_SUFFIX = '.cast.tmp.mp4';
 const MAX_HEIGHT = 1080;
@@ -46,22 +56,21 @@ export interface StreamInfo {
 	duration: number;
 }
 
-export type ConversionPlan = 'none' | 'audio' | 'full';
-
-export interface ConversionStatus {
-	enabled: boolean;
-	current: { id: string; title: string; mode: ConversionPlan; progress: number } | null;
-	queued: number;
-	failed: number;
-}
-
+// Videos that still have to be probed, then videos that need converting
+let toCheck: string[] = [];
 let queue: string[] = [];
-let current: ConversionStatus['current'] = null;
+let checking = false;
+const waiting = new Map<string, { plan: ConversionPlan; reason: string; size: number }>();
+let current: CurrentConversion | null = null;
 let currentProc: ChildProcess | null = null;
 let running = false;
 let initialized = false;
-// Ids whose ffmpeg was killed on purpose, so the exit isn't recorded as a failure
-const stopped = new Set<string>();
+// Id -> reason of conversions whose ffmpeg was killed on purpose, so the exit
+// isn't recorded as a failure
+const stopped = new Map<string, string>();
+// Time ffmpeg spent suspended, left out of speed and remaining time
+let pausedSince = 0;
+let pausedMs = 0;
 let shuttingDown = false;
 
 function parseFps(rate: string | undefined): number {
@@ -127,6 +136,36 @@ export function planConversion(info: StreamInfo): ConversionPlan {
 	}
 	if (info.audio && !OK_AUDIO.has(info.audio.codec)) return 'audio';
 	return 'none';
+}
+
+/** Say in words why planConversion wants to touch this file. */
+export function explainPlan(info: StreamInfo): string {
+	const v = info.video;
+	const why: string[] = [];
+	if (v) {
+		if (v.codec !== 'h264') why.push(`video is ${v.codec.toUpperCase()}, needs H.264`);
+		else {
+			if (!OK_H264_PROFILES.has(v.profile)) why.push(`H.264 profile "${v.profile}" not supported`);
+			if (v.level > MAX_LEVEL) why.push(`H.264 level ${v.level / 10} is above ${MAX_LEVEL / 10}`);
+		}
+		if (!OK_PIX_FMT.has(v.pixFmt)) why.push(`pixel format ${v.pixFmt}, needs 8-bit yuv420p`);
+		if (v.height > MAX_HEIGHT || v.width > MAX_WIDTH) {
+			why.push(`${v.width}x${v.height} is larger than ${MAX_WIDTH}x${MAX_HEIGHT}`);
+		}
+		if (v.fps > MAX_FPS + 0.5) why.push(`${Math.round(v.fps)} fps is above ${MAX_FPS}`);
+	}
+	if (info.audio && !OK_AUDIO.has(info.audio.codec)) {
+		why.push(`audio is ${info.audio.codec.toUpperCase()}, needs AAC`);
+	}
+	return why.join('; ');
+}
+
+function describe(info: StreamInfo): string {
+	const v = info.video;
+	return [
+		v ? `${v.codec.toUpperCase()} ${v.width}x${v.height} ${Math.round(v.fps)} fps` : 'no video',
+		info.audio ? info.audio.codec.toUpperCase() : 'no audio'
+	].join(' + ');
 }
 
 function buildArgs(src: string, dst: string, plan: ConversionPlan, threads: number): string[] {
@@ -196,7 +235,7 @@ function lowerPriority(pid: number | undefined) {
 	execFile('ionice', ['-c', '3', '-p', String(pid)], () => {});
 }
 
-function runFfmpeg(args: string[], duration: number, onProgress: (p: number) => void) {
+function runFfmpeg(args: string[], onProgress: (outSec: number) => void) {
 	return new Promise<void>((resolve, reject) => {
 		const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
 		currentProc = proc;
@@ -204,10 +243,7 @@ function runFfmpeg(args: string[], duration: number, onProgress: (p: number) => 
 		let stderr = '';
 		proc.stdout.on('data', (chunk: Buffer) => {
 			const m = chunk.toString().match(/out_time_us=(\d+)/g);
-			if (m && duration > 0) {
-				const us = Number(m[m.length - 1].split('=')[1]);
-				onProgress(Math.min(99, Math.round((us / 1e6 / duration) * 100)));
-			}
+			if (m) onProgress(Number(m[m.length - 1].split('=')[1]) / 1e6);
 		});
 		proc.stderr.on('data', (chunk: Buffer) => {
 			stderr = (stderr + chunk.toString()).slice(-2000);
@@ -224,6 +260,96 @@ function runFfmpeg(args: string[], duration: number, onProgress: (p: number) => 
 	});
 }
 
+/**
+ * Probe a video and settle it right away if there is nothing to convert.
+ * Returns null when it is settled or gone.
+ */
+async function checkVideo(
+	id: string
+): Promise<{ info: StreamInfo; plan: 'audio' | 'full' } | null> {
+	const db = await getDb();
+	const src = join(DOWNLOAD_DIR, `${id}.mp4`);
+	if (!existsSync(src)) return null;
+	const info = await probeStreams(src);
+
+	// Look it up after probing: it may have been removed or skipped meanwhile
+	const video = db.data.videos.find((v) => v.id === id);
+	if (!video?.local || video.castStatus) return null;
+
+	if (!info) {
+		video.castStatus = 'failed';
+		video.castError = 'ffprobe could not read the file';
+		await db.write();
+		recordActivity({
+			type: 'conversion',
+			status: 'failed',
+			title: video.title,
+			videoId: id,
+			summary: 'The file could not be read, it may be damaged. Try downloading it again.'
+		});
+		return null;
+	}
+
+	const plan = planConversion(info);
+	if (plan === 'none') {
+		video.castStatus = 'ok';
+		await db.write();
+		recordActivity({
+			type: 'conversion',
+			status: 'done',
+			title: video.title,
+			videoId: id,
+			summary: 'Already plays on Chromecast, nothing to convert.',
+			facts: [['Format', describe(info)]],
+			routine: true
+		});
+		return null;
+	}
+	return { info, plan };
+}
+
+/**
+ * Check all unchecked videos before converting, which takes seconds instead of
+ * hours, so the queue only holds videos that really need work. Quick audio
+ * fixes go ahead of full re-encodes.
+ */
+async function checkLoop() {
+	if (checking) return;
+	checking = true;
+	try {
+		while (toCheck.length > 0) {
+			const db = await getDb();
+			if (db.data.settings.castConversion === false) {
+				toCheck = [];
+				break;
+			}
+			const id = toCheck[0];
+			try {
+				const checked = await checkVideo(id);
+				// Dropped from the list while probing means cancelled
+				if (checked && toCheck[0] === id && current?.id !== id && !queue.includes(id)) {
+					waiting.set(id, {
+						plan: checked.plan,
+						reason: explainPlan(checked.info),
+						size: statSync(join(DOWNLOAD_DIR, `${id}.mp4`)).size
+					});
+					const firstFull = queue.findIndex((q) => waiting.get(q)?.plan === 'full');
+					if (checked.plan === 'audio' && firstFull >= 0) queue.splice(firstFull, 0, id);
+					else queue.push(id);
+				}
+			} catch (e) {
+				console.error(`[convert] ${id} check failed:`, e);
+			}
+			if (toCheck[0] === id) toCheck.shift();
+			emitStatusThrottled();
+		}
+	} finally {
+		checking = false;
+		void emitStatus();
+	}
+	void loop();
+}
+
 async function convertOne(id: string) {
 	const db = await getDb();
 	const video = db.data.videos.find((v) => v.id === id);
@@ -233,43 +359,76 @@ async function convertOne(id: string) {
 	const tmp = join(DOWNLOAD_DIR, `${id}${TMP_SUFFIX}`);
 	if (!existsSync(src)) return;
 
-	const info = await probeStreams(src);
-	if (!info) {
-		video.castStatus = 'failed';
-		video.castError = 'ffprobe could not read the file';
-		await db.write();
+	stopped.delete(id);
+	const checked = await checkVideo(id);
+	if (!checked) return;
+	// Switched off or paused while checking
+	if (db.data.settings.castConversion === false) return;
+	if (db.data.settings.conversionPaused) {
+		queue.unshift(id);
 		return;
 	}
-
-	const plan = planConversion(info);
-	if (plan === 'none') {
-		video.castStatus = 'ok';
-		await db.write();
-		return;
-	}
+	const { info, plan } = checked;
 
 	const before = statSync(src);
 	const threads = db.data.settings.conversionThreads || 2;
-	current = { id, title: video.title, mode: plan, progress: 0 };
+	const reason = explainPlan(info);
+	current = {
+		id,
+		title: video.title,
+		mode: plan,
+		progress: 0,
+		startedAt: new Date().toISOString(),
+		reason,
+		from: describe(info),
+		speed: 0,
+		etaSec: null
+	};
+	pausedMs = 0;
+	pausedSince = 0;
+	const activityId = startActivity({ type: 'conversion', title: video.title, videoId: id });
+	const facts: [string, string][] = [
+		['Why', reason],
+		['Before', `${describe(info)}, ${formatBytes(before.size)}`]
+	];
+	void emitStatus();
 	console.log(`[convert] ${id} start mode=${plan} (${info.video?.codec}/${info.audio?.codec})`);
 	const t0 = performance.now();
 
 	try {
-		await runFfmpeg(buildArgs(src, tmp, plan, threads), info.duration, (p) => {
-			if (current) current.progress = p;
+		await runFfmpeg(buildArgs(src, tmp, plan, threads), (outSec) => {
+			if (!current) return;
+			const activeSec = (performance.now() - t0 - pausedMs) / 1000;
+			current.speed = activeSec > 0 ? outSec / activeSec : 0;
+			if (info.duration > 0) {
+				current.progress = Math.min(99, Math.round((outSec / info.duration) * 100));
+				current.etaSec =
+					current.speed > 0 ? Math.max(0, info.duration - outSec) / current.speed : null;
+			}
+			emitStatusThrottled();
 		});
 	} catch (e) {
 		removeTmp(id);
 		current = null;
-		if (stopped.has(id)) {
-			// Cancelled on purpose (deleted / disabled / shutdown) — not a failure
+		// The history entry stays open and is marked as interrupted on next start
+		if (shuttingDown) return;
+		facts.push(['Ran for', formatSeconds((performance.now() - t0 - pausedMs) / 1000)]);
+		const stopReason = stopped.get(id);
+		if (stopReason) {
+			// Cancelled on purpose (skipped / deleted / disabled) — not a failure
 			stopped.delete(id);
 			console.log(`[convert] ${id} stopped`);
+			finishActivity(activityId, { status: 'cancelled', summary: stopReason, facts });
 			return;
 		}
-		if (shuttingDown) return;
 		const msg = e instanceof Error ? e.message : String(e);
 		console.error(`[convert] ${id} failed: ${msg}`);
+		finishActivity(activityId, {
+			status: 'failed',
+			summary: 'ffmpeg stopped with an error. The original file is untouched.',
+			facts,
+			log: msg.split('\n').slice(-30)
+		});
 		const fresh = db.data.videos.find((v) => v.id === id);
 		if (fresh) {
 			fresh.castStatus = 'failed';
@@ -293,19 +452,37 @@ async function convertOne(id: string) {
 	if (!fresh || !fresh.local || !unchanged) {
 		removeTmp(id);
 		console.log(`[convert] ${id} discarded (source changed or removed)`);
+		finishActivity(activityId, {
+			status: 'cancelled',
+			summary: 'The video was removed or replaced during the conversion.',
+			facts
+		});
 		return;
 	}
 
 	renameSync(tmp, src);
 	fresh.castStatus = 'ok';
 	delete fresh.castError;
-	if (plan === 'full' && info.video) {
-		const out = await probeStreams(src);
-		if (out?.video) fresh.resolution = `${out.video.width}x${out.video.height}`;
+	const out = await probeStreams(src);
+	if (plan === 'full' && out?.video) {
+		fresh.resolution = `${out.video.width}x${out.video.height}`;
 	}
 	await db.write();
-	const sec = ((performance.now() - t0) / 1000).toFixed(0);
-	console.log(`[convert] ${id} done in ${sec}s`);
+	const sec = (performance.now() - t0 - pausedMs) / 1000;
+	console.log(`[convert] ${id} done in ${sec.toFixed(0)}s`);
+	const size = statSync(src).size;
+	if (out) facts.push(['After', `${describe(out)}, ${formatBytes(size)}`]);
+	facts.push(['Took', formatSeconds(sec)]);
+	if (info.duration > 0) facts.push(['Speed', `${(info.duration / sec).toFixed(1)}x playback`]);
+	finishActivity(activityId, {
+		status: 'done',
+		summary:
+			plan === 'audio'
+				? 'Audio converted, video left as it was.'
+				: `Re-encoded for Chromecast, ${formatBytes(before.size)} to ${formatBytes(size)}.`,
+		facts,
+		diskDelta: size - before.size
+	});
 }
 
 async function loop() {
@@ -318,6 +495,7 @@ async function loop() {
 				queue = [];
 				break;
 			}
+			if (db.data.settings.conversionPaused) break;
 			const id = queue.shift()!;
 			try {
 				await convertOne(id);
@@ -325,17 +503,19 @@ async function loop() {
 				console.error(`[convert] ${id} unexpected error:`, e);
 				current = null;
 			}
+			void emitStatus();
 		}
 	} finally {
 		running = false;
+		void emitStatus();
 	}
 }
 
 /** Queue a single video (e.g. right after it was downloaded). */
 export function enqueueConversion(id: string) {
-	if (current?.id === id || queue.includes(id)) return;
-	queue.push(id);
-	void loop();
+	if (current?.id === id || queue.includes(id) || toCheck.includes(id)) return;
+	toCheck.push(id);
+	void checkLoop();
 }
 
 /** Queue every local video that has not been checked yet, newest first. */
@@ -346,28 +526,110 @@ export async function scanLibrary() {
 		.filter((v) => v.local && !v.castStatus)
 		.sort((a, b) => (b.downloaded_at || '').localeCompare(a.downloaded_at || ''));
 	for (const v of pending) {
-		if (current?.id !== v.id && !queue.includes(v.id)) queue.push(v.id);
+		if (current?.id !== v.id && !queue.includes(v.id) && !toCheck.includes(v.id)) {
+			toCheck.push(v.id);
+		}
 	}
-	void loop();
+	void emitStatus();
+	void checkLoop();
 }
 
 /** Stop and forget any conversion work for this video (call before deleting its file). */
-export function cancelConversion(id: string) {
+export function cancelConversion(id: string, reason = 'The video was removed or replaced.') {
+	toCheck = toCheck.filter((q) => q !== id);
 	queue = queue.filter((q) => q !== id);
-	if (current?.id === id && currentProc) {
-		stopped.add(id);
-		currentProc.kill('SIGTERM');
-	}
+	if (current?.id === id) killCurrent(reason);
 	removeTmp(id);
+	void emitStatus();
+}
+
+function killCurrent(reason: string) {
+	if (!current || !currentProc) return;
+	stopped.set(current.id, reason);
+	currentProc.kill('SIGTERM');
+	// A suspended process only handles the signal once it runs again
+	currentProc.kill('SIGCONT');
+}
+
+/** Suspend or continue all conversion work. Survives a restart. */
+export async function setPaused(paused: boolean) {
+	const db = await getDb();
+	db.data.settings.conversionPaused = paused;
+	if (current && currentProc) {
+		if (paused && !pausedSince) {
+			currentProc.kill('SIGSTOP');
+			pausedSince = performance.now();
+		} else if (!paused && pausedSince) {
+			pausedMs += performance.now() - pausedSince;
+			pausedSince = 0;
+			currentProc.kill('SIGCONT');
+		}
+	}
+	await db.write();
+	void emitStatus();
+	if (!paused) void loop();
+}
+
+/** Leave this video as it is, now and in future scans. */
+export async function skipConversion(id: string) {
+	const db = await getDb();
+	const video = db.data.videos.find((v) => v.id === id);
+	if (!video || video.castStatus) return;
+	video.castStatus = 'skipped';
+	const wasRunning = current?.id === id;
+	cancelConversion(id, 'Skipped by you. The original file is untouched.');
+	if (!wasRunning) {
+		recordActivity({
+			type: 'conversion',
+			status: 'cancelled',
+			title: video.title,
+			videoId: id,
+			summary: 'Skipped by you before it started.'
+		});
+	}
+	await db.write();
+	void emitStatus();
+}
+
+/** Move a waiting video to the front of the queue. */
+export function convertNext(id: string) {
+	if (!queue.includes(id)) return;
+	queue = [id, ...queue.filter((q) => q !== id)];
+	void emitStatus();
+}
+
+/** Try a failed or skipped video again. */
+export async function retryConversion(id: string) {
+	const db = await getDb();
+	const video = db.data.videos.find((v) => v.id === id);
+	if (!video?.local || video.castStatus === 'ok') return;
+	delete video.castStatus;
+	delete video.castError;
+	await db.write();
+	enqueueConversion(id);
 }
 
 /** Stop everything (used when the feature is switched off). */
 export function stopAll() {
+	toCheck = [];
 	queue = [];
-	if (current && currentProc) {
-		stopped.add(current.id);
-		currentProc.kill('SIGTERM');
-	}
+	killCurrent('Conversion was switched off in the settings.');
+	void emitStatus();
+}
+
+/**
+ * Forget the queue and check every video without a castStatus from scratch, for
+ * when the rules for what needs converting have changed. The reason is shown in
+ * the history for a conversion that gets interrupted by this.
+ */
+export async function recheckLibrary(reason: string) {
+	toCheck = [];
+	queue = [];
+	waiting.clear();
+	killCurrent(reason);
+	// Wait for the old run to wind down, or its video would be left out
+	while (running || checking) await new Promise((r) => setTimeout(r, 50));
+	await scanLibrary();
 }
 
 /** Reset failed videos so they are tried again. */
@@ -388,12 +650,55 @@ export async function retryFailed() {
 
 export async function getConversionStatus(): Promise<ConversionStatus> {
 	const db = await getDb();
+	const local = db.data.videos.filter((v) => v.local);
+	const inQueue = new Set(queue);
+	const isFull = (id: string) => inQueue.has(id) && waiting.get(id)?.plan === 'full';
+	const fullCount = queue.filter(isFull).length;
 	return {
 		enabled: db.data.settings.castConversion !== false,
+		paused: db.data.settings.conversionPaused === true,
 		current: current ? { ...current } : null,
-		queued: queue.length,
-		failed: db.data.videos.filter((v) => v.local && v.castStatus === 'failed').length
+		checking: toCheck.length,
+		queuedAudio: queue.length - fullCount,
+		queuedFull: fullCount,
+		queuedFullDurationSec: local.reduce((sum, v) => sum + (isFull(v.id) ? v.duration : 0), 0),
+		queuedBytes: queue.reduce((sum, id) => sum + (waiting.get(id)?.size ?? 0), 0),
+		failed: local.filter((v) => v.castStatus === 'failed').length,
+		skipped: local.filter((v) => v.castStatus === 'skipped').length
 	};
+}
+
+export async function getConversionLists(): Promise<ConversionLists> {
+	const db = await getDb();
+	const byId = new Map(db.data.videos.map((v) => [v.id, v]));
+	const withStatus = (status: 'failed' | 'skipped'): ConversionVideo[] =>
+		db.data.videos
+			.filter((v) => v.local && v.castStatus === status)
+			.map((v) => ({ id: v.id, title: v.title, duration: v.duration, error: v.castError }));
+	return {
+		queue: queue.map((id) => ({
+			id,
+			title: byId.get(id)?.title || id,
+			duration: byId.get(id)?.duration ?? 0,
+			...waiting.get(id)
+		})),
+		failed: withStatus('failed'),
+		skipped: withStatus('skipped')
+	};
+}
+
+async function emitStatus() {
+	emit('conversion', await getConversionStatus());
+}
+
+// ffmpeg reports progress twice a second
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+function emitStatusThrottled() {
+	statusTimer ??= setTimeout(() => {
+		statusTimer = null;
+		void emitStatus();
+	}, 2000);
 }
 
 /** Called once on server start. */

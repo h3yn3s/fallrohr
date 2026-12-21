@@ -4,12 +4,19 @@ import { getDb, type Subscription, type FeedItem } from '$lib/db';
 const parser = new XMLParser({ ignoreAttributes: false });
 
 // Per-feed cache with 5 minute TTL
-const feedCache = new Map<string, { items: FeedItem[]; fetchedAt: number }>();
+const feedCache = new Map<string, { items: FeedItem[]; error?: string; fetchedAt: number }>();
 const CACHE_TTL = 5 * 60 * 1000;
 
-export async function fetchFeed(sub: Subscription): Promise<FeedItem[]> {
+type FeedErrorHandler = (sub: Subscription, error: string) => void;
+
+/** Returns an empty list when the feed can't be fetched and reports why to onError. */
+export async function fetchFeed(
+	sub: Subscription,
+	onError?: FeedErrorHandler
+): Promise<FeedItem[]> {
 	try {
 		const res = await fetch(sub.feedUrl);
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
 		const xml = await res.text();
 		const data = parser.parse(xml);
 
@@ -31,27 +38,33 @@ export async function fetchFeed(sub: Subscription): Promise<FeedItem[]> {
 			};
 		});
 	} catch (e) {
-		// feed fetch failed — return empty
+		onError?.(sub, e instanceof Error ? e.message : String(e));
 		return [];
 	}
 }
 
-async function fetchFeedCached(sub: Subscription): Promise<FeedItem[]> {
+async function fetchFeedCached(sub: Subscription, onError?: FeedErrorHandler): Promise<FeedItem[]> {
 	const cached = feedCache.get(sub.channelId);
 	if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
+		if (cached.error) onError?.(sub, cached.error);
 		return cached.items;
 	}
 
-	const items = await fetchFeed(sub);
-	feedCache.set(sub.channelId, { items, fetchedAt: Date.now() });
+	let error: string | undefined;
+	const items = await fetchFeed(sub, (_s, e) => (error = e));
+	feedCache.set(sub.channelId, { items, error, fetchedAt: Date.now() });
+	if (error) onError?.(sub, error);
 	return items;
 }
 
 /** Fetch all feeds, merge into DB, return full persisted list. */
-export async function fetchAllFeeds(subs: Subscription[]): Promise<FeedItem[]> {
+export async function fetchAllFeeds(
+	subs: Subscription[],
+	onError?: FeedErrorHandler
+): Promise<FeedItem[]> {
 	const freshItems: FeedItem[] = [];
 	for (const sub of subs) {
-		const feedItems = await fetchFeedCached(sub);
+		const feedItems = await fetchFeedCached(sub, onError);
 		freshItems.push(...feedItems);
 	}
 

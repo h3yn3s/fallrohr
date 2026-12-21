@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { conversionAction, jobs } from '$lib/jobs.svelte';
 
 	let { data } = $props();
 
@@ -38,32 +38,12 @@
 
 	const threadOptions = [1, 2, 4];
 
-	type ConversionStatus = {
-		enabled: boolean;
-		current: { id: string; title: string; mode: string; progress: number } | null;
-		queued: number;
-		failed: number;
-	};
-	let liveConversion: ConversionStatus | null = $state(null);
 	let retrying = $state(false);
-
-	// Poll conversion progress while the settings page is open
-	onMount(() => {
-		const pollTimer = setInterval(async () => {
-			try {
-				const res = await fetch('/api/convert');
-				if (res.ok) liveConversion = await res.json();
-			} catch {
-				// ignore
-			}
-		}, 5000);
-		return () => clearInterval(pollTimer);
-	});
 
 	async function retryFailedConversions() {
 		retrying = true;
 		try {
-			await fetch('/api/convert', { method: 'POST' });
+			await conversionAction('retry-failed');
 			await invalidateAll();
 		} finally {
 			retrying = false;
@@ -112,7 +92,7 @@
 			</div>
 		</div>
 	{:then { appVersion, settings, stats, ytdlpVersion, conversion, failedConversions }}
-		{@const conv = liveConversion ?? conversion}
+		{@const conv = jobs.conversion ?? conversion}
 		<h2 class="text-lg font-bold">Statistics</h2>
 		<div class="stats w-full stats-horizontal shadow">
 			<div class="stat">
@@ -250,9 +230,11 @@
 					{:else}
 						<span class="text-base-content/60">No conversion running.</span>
 					{/if}
-					{#if conv.queued > 0}
-						<span class="text-base-content/60">{conv.queued} waiting</span>
-					{/if}
+					<span class="text-base-content/60">
+						{#if conv.paused}Paused.{/if}
+						{#if conv.checking > 0}{conv.checking} still to check.{/if}
+						{conv.queuedAudio + conv.queuedFull} waiting. Details and controls are in the Jobs window.
+					</span>
 				</div>
 			{/if}
 			{#if failedConversions.length > 0}

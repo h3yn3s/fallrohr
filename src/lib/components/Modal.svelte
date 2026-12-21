@@ -3,10 +3,12 @@
 
 	let {
 		children,
-		boxClass = ''
+		boxClass = '',
+		onclose
 	}: {
 		children: Snippet;
 		boxClass?: string;
+		onclose?: () => void;
 	} = $props();
 
 	let dialogEl = $state<HTMLDialogElement>();
@@ -20,7 +22,7 @@
 	}
 </script>
 
-<dialog bind:this={dialogEl} class="modal modal-middle">
+<dialog bind:this={dialogEl} class="modal modal-middle" {onclose}>
 	<div class="modal-box {boxClass}">
 		{@render children()}
 	</div>

@@ -1,7 +1,9 @@
 import { json } from '@sveltejs/kit';
-import { unlinkSync } from 'fs';
+import { statSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { recordActivity } from '$lib/server/activity';
+import { formatBytes } from '$lib/format';
 
 export async function PATCH({ params, request }) {
 	const db = await getDb();
@@ -28,10 +30,14 @@ export async function DELETE({ params }) {
 
 	// Remove local files for videos from this channel
 	const channelVideos = db.data.videos.filter((v) => v.uploader === sub.channelName);
+	let freed = 0;
 	for (const video of channelVideos) {
 		for (const ext of ['.mp4', '.jpg']) {
 			try {
-				unlinkSync(join(DOWNLOAD_DIR, `${video.id}${ext}`));
+				const path = join(DOWNLOAD_DIR, `${video.id}${ext}`);
+				const size = statSync(path).size;
+				unlinkSync(path);
+				freed += size;
 			} catch {
 				// file may not exist
 			}
@@ -43,6 +49,21 @@ export async function DELETE({ params }) {
 	db.data.feedItems = db.data.feedItems.filter((f) => f.channelId !== params.channelId);
 	db.data.subscriptions = db.data.subscriptions.filter((s) => s.channelId !== params.channelId);
 	await db.write();
+
+	recordActivity({
+		type: 'cleanup',
+		status: 'done',
+		title: `Channel ${sub.channelName}`,
+		source: 'You',
+		summary: `You removed the channel, including ${channelVideos.length} videos.`,
+		facts: [
+			...channelVideos
+				.filter((v) => v.local)
+				.map((v): [string, string] => ['Deleted', v.title || v.id]),
+			['Freed', formatBytes(freed)]
+		],
+		diskDelta: -freed
+	});
 
 	return json({ ok: true });
 }
