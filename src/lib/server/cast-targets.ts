@@ -41,28 +41,53 @@ function fits(v: VideoStream, long: number, short: number): boolean {
 	return Math.max(v.width, v.height) <= long && Math.min(v.width, v.height) <= short;
 }
 
-export function isVideoCastable(v: VideoStream, target: CastTarget): boolean {
-	if (v.fps > MAX_FPS + 0.5) return false;
-
-	if (v.codec === 'h264') {
-		const sizeOk = target === 'ultra' ? fits(v, 1920, 1080) : v.width <= 1920 && v.height <= 1080;
-		return (
-			sizeOk &&
-			v.level <= MAX_H264_LEVEL &&
-			H264_PROFILES.has(v.profile) &&
-			H264_PIX_FMTS.has(v.pixFmt)
-		);
+/** What keeps the target from playing this video stream, in words. Empty = it plays. */
+export function videoIssues(v: VideoStream, target: CastTarget): string[] {
+	const ultra = target === 'ultra';
+	const codec = v.codec.toUpperCase();
+	if (v.codec !== 'h264' && !(ultra && (v.codec === 'hevc' || v.codec === 'vp9'))) {
+		return [`video is ${codec}, needs ${ultra ? 'H.264, HEVC or VP9' : 'H.264'}`];
 	}
 
-	if (target !== 'ultra' || !fits(v, 3840, 2160) || !UHD_PIX_FMTS.has(v.pixFmt)) return false;
-	if (v.codec === 'hevc') return HEVC_PROFILES.has(v.profile) && v.level <= MAX_HEVC_LEVEL;
+	const issues: string[] = [];
+	if (v.fps > MAX_FPS + 0.5) issues.push(`${Math.round(v.fps)} fps is above ${MAX_FPS}`);
+
+	const h264 = v.codec === 'h264';
+	const sizeOk = h264
+		? ultra
+			? fits(v, 1920, 1080)
+			: v.width <= 1920 && v.height <= 1080
+		: fits(v, 3840, 2160);
+	if (!sizeOk) {
+		issues.push(`${v.width}x${v.height} is too large for ${codec}, limit ${h264 ? '1080p' : '4K'}`);
+	}
+
+	const profiles = h264 ? H264_PROFILES : v.codec === 'hevc' ? HEVC_PROFILES : VP9_PROFILES;
+	if (!profiles.has(v.profile)) issues.push(`${codec} profile "${v.profile}" not supported`);
+	if (!(h264 ? H264_PIX_FMTS : UHD_PIX_FMTS).has(v.pixFmt)) {
+		issues.push(`pixel format ${v.pixFmt} not supported`);
+	}
+
+	if (h264 && v.level > MAX_H264_LEVEL) {
+		issues.push(`H.264 level ${v.level / 10} is above ${MAX_H264_LEVEL / 10}`);
+	}
 	// VP9 in MP4 often carries no level, size and frame rate already bound it to 5.1
-	if (v.codec === 'vp9') return VP9_PROFILES.has(v.profile);
-	return false;
+	if (v.codec === 'hevc' && v.level > MAX_HEVC_LEVEL) {
+		issues.push(`HEVC level ${v.level / 30} is above ${MAX_HEVC_LEVEL / 30}`);
+	}
+	return issues;
+}
+
+export function audioIssues(codec: string): string[] {
+	return OK_AUDIO.has(codec) ? [] : [`audio is ${codec.toUpperCase()}, needs AAC`];
+}
+
+export function isVideoCastable(v: VideoStream, target: CastTarget): boolean {
+	return videoIssues(v, target).length === 0;
 }
 
 export function isAudioCastable(codec: string): boolean {
-	return OK_AUDIO.has(codec);
+	return audioIssues(codec).length === 0;
 }
 
 /**

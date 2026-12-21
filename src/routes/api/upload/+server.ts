@@ -6,6 +6,8 @@ import type { RequestHandler } from './$types';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { generateThumbnail, probeResolution, probeDuration } from '$lib/server/media';
 import { runCleanup } from '$lib/server/cleanup';
+import { recordActivity } from '$lib/server/activity';
+import { formatBytes } from '$lib/format';
 import { enqueueConversion } from '$lib/server/convert';
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -85,7 +87,21 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	db.data.videos.push(meta);
 	await db.write();
-	await runCleanup();
+	recordActivity({
+		type: 'download',
+		status: 'done',
+		title: videoTitle,
+		videoId,
+		source: 'You',
+		summary: 'Uploaded from your device.',
+		facts: [
+			['File', file.name],
+			['Size', formatBytes(file.size)],
+			['Resolution', resolution || 'unknown']
+		],
+		diskDelta: file.size
+	});
+	await runCleanup('Upload');
 	if (db.data.settings.castConversion !== false) enqueueConversion(videoId);
 
 	return json({ id: videoId });

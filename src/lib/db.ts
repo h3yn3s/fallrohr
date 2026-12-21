@@ -21,9 +21,10 @@ export interface VideoMeta {
 	seen: boolean;
 	channelId: string;
 	// Chromecast compatibility: 'ok' = file is castable on the selected
-	// castTarget (checked or converted),
-	// 'failed' = conversion failed (see castError). Unset = not checked yet.
-	castStatus?: 'ok' | 'failed';
+	// castTarget (checked or converted), 'failed' = conversion failed (see
+	// castError), 'skipped' = the user doesn't want it converted. Unset = not
+	// checked yet.
+	castStatus?: 'ok' | 'failed' | 'skipped';
 	castError?: string;
 }
 
@@ -56,6 +57,7 @@ export interface Settings {
 	castConversion: boolean;
 	castTarget: CastTarget;
 	conversionThreads: number;
+	conversionPaused?: boolean;
 }
 
 export interface ChannelResult {

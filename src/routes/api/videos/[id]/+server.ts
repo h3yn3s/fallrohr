@@ -14,7 +14,7 @@ export async function DELETE({ params }) {
 	}
 
 	// Remove the video file, keep thumbnail and db entry
-	removeVideoFiles(params.id);
+	removeVideoFiles(video, 'You', 'Deleted by you.');
 
 	video.local = false;
 	await db.write();

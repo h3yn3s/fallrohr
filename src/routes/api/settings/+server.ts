@@ -41,8 +41,9 @@ export async function PATCH({ request }) {
 
 	await db.write();
 
-	if (targetChanged) await recheckLibrary();
-	else if (body.castConversion === true) await scanLibrary();
+	if (targetChanged) {
+		await recheckLibrary('The Chromecast model was changed, all videos are checked again.');
+	} else if (body.castConversion === true) await scanLibrary();
 	if (body.castConversion === false) stopAll();
 
 	return json(db.data.settings);

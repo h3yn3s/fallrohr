@@ -2,10 +2,20 @@ import { getDb, type CronLogEntry, type AggregatedCronLogEntry, type ChannelResu
 import { fetchFeed, fetchAllFeeds } from '$lib/server/feeds';
 import { enqueue } from '$lib/server/downloads';
 import { runCleanup } from '$lib/server/cleanup';
+import { recordActivity } from '$lib/server/activity';
+import { emit } from '$lib/server/events';
+import type { FeedCheckStatus } from '$lib/job-types';
 
 const INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const MAX_LOG_ENTRIES = 100;
 let timer: ReturnType<typeof setInterval> | null = null;
+let activeCheck: Promise<void> | null = null;
+let lastRunAt: string | null = null;
+let nextRunAt: string | null = null;
+
+export function getFeedCheckStatus(): FeedCheckStatus {
+	return { running: activeCheck !== null, lastRunAt, nextRunAt };
+}
 
 export async function getCronLog(): Promise<CronLogEntry[]> {
 	const db = await getDb();
@@ -17,7 +27,17 @@ export async function getAggregatedCronLog(): Promise<AggregatedCronLogEntry[]> 
 	return db.data.cronLogAggregated;
 }
 
-async function checkFeeds(trigger: 'cron' | 'manual' = 'cron') {
+/** Check all channels. Joins the running check if there is one. */
+export function checkFeeds(trigger: 'cron' | 'manual' = 'cron'): Promise<void> {
+	activeCheck ??= runCheck(trigger).finally(() => {
+		activeCheck = null;
+		emit('feeds', getFeedCheckStatus());
+	});
+	emit('feeds', getFeedCheckStatus());
+	return activeCheck;
+}
+
+async function runCheck(trigger: 'cron' | 'manual') {
 	const db = await getDb();
 	const entry: CronLogEntry = {
 		timestamp: new Date().toISOString(),
@@ -26,10 +46,14 @@ async function checkFeeds(trigger: 'cron' | 'manual' = 'cron') {
 		trigger,
 		channelResults: []
 	};
+	const failedFeeds = new Map<string, string>();
+	const onFeedError = (sub: { channelName: string }, error: string) =>
+		failedFeeds.set(sub.channelName, error);
+	const subCount = db.data.subscriptions.length;
 
 	try {
 		// Persist feed items for all subscriptions so channel pages can show them
-		await fetchAllFeeds(db.data.subscriptions);
+		await fetchAllFeeds(db.data.subscriptions, onFeedError);
 
 		const autoSubs = db.data.subscriptions.filter((s) => s.autoDownload);
 		entry.channels = autoSubs.length;
@@ -39,7 +63,7 @@ async function checkFeeds(trigger: 'cron' | 'manual' = 'cron') {
 			const { keepUnwatched } = db.data.settings;
 
 			for (const sub of autoSubs) {
-				const items = await fetchFeed(sub);
+				const items = await fetchFeed(sub, onFeedError);
 				const subAddedAt = new Date(sub.addedAt).getTime();
 
 				const newItems = items
@@ -52,7 +76,7 @@ async function checkFeeds(trigger: 'cron' | 'manual' = 'cron') {
 
 				let channelQueued = 0;
 				for (const item of newItems) {
-					enqueue(item.url, item.videoId);
+					enqueue(item.url, item.videoId, undefined, `Auto-download: ${sub.channelName}`);
 					channelQueued++;
 				}
 
@@ -67,11 +91,34 @@ async function checkFeeds(trigger: 'cron' | 'manual' = 'cron') {
 				entry.queued += channelQueued;
 			}
 
-			await runCleanup();
+			await runCleanup('Channel check');
 		}
 	} catch (e) {
 		entry.error = e instanceof Error ? e.message : String(e);
 	}
+
+	lastRunAt = new Date().toISOString();
+	const summary = [
+		`${subCount} ${subCount === 1 ? 'channel' : 'channels'} checked, ${entry.channels} with auto-download.`,
+		entry.queued > 0
+			? `${entry.queued} new ${entry.queued === 1 ? 'video' : 'videos'} queued.`
+			: 'Nothing new to download.'
+	];
+	if (failedFeeds.size > 0) summary.push(`${failedFeeds.size} could not be reached.`);
+	const allFailed = subCount > 0 && failedFeeds.size === subCount;
+	recordActivity({
+		type: 'feeds',
+		status: entry.error || allFailed ? 'failed' : 'done',
+		title: 'Channel check',
+		at: entry.timestamp,
+		source: trigger === 'manual' ? 'You' : 'Hourly schedule',
+		summary: entry.error ? `Stopped with an error: ${entry.error}` : summary.join(' '),
+		facts: [
+			...entry.channelResults.map((r): [string, string] => [r.channelName, `${r.queued} queued`]),
+			...[...failedFeeds].map(([name, error]): [string, string] => [name, `Failed: ${error}`])
+		],
+		routine: !entry.error && entry.queued === 0 && failedFeeds.size === 0
+	});
 
 	db.data.cronLog.unshift(entry);
 	if (db.data.cronLog.length > MAX_LOG_ENTRIES) db.data.cronLog.length = MAX_LOG_ENTRIES;
@@ -239,8 +286,16 @@ async function aggregateCronLog() {
 
 export function startCron() {
 	if (timer) return;
-	setTimeout(() => checkFeeds('cron'), 10000);
-	timer = setInterval(() => checkFeeds('cron'), INTERVAL_MS);
+	const firstInterval = new Date(Date.now() + INTERVAL_MS).toISOString();
+	nextRunAt = new Date(Date.now() + 10000).toISOString();
+	setTimeout(() => {
+		nextRunAt = firstInterval;
+		void checkFeeds('cron');
+	}, 10000).unref();
+	timer = setInterval(() => {
+		nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
+		void checkFeeds('cron');
+	}, INTERVAL_MS);
+	// Don't keep the process alive after the server has shut down
+	timer.unref();
 }
-
-export { checkFeeds };

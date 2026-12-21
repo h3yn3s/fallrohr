@@ -1,5 +1,8 @@
 import { json } from '@sveltejs/kit';
-import { enqueue, cancelJob, cancelAll, subscribe } from '$lib/server/downloads';
+import { enqueue, cancelJob, cancelAll, getQueue, getRecentLogs } from '$lib/server/downloads';
+import { getConversionStatus } from '$lib/server/convert';
+import { getFeedCheckStatus } from '$lib/server/cron';
+import { subscribe } from '$lib/server/events';
 
 let activeConnections = 0;
 
@@ -37,6 +40,11 @@ export function GET({ url }) {
 				}
 			};
 			unsubscribe = subscribe(send);
+			// Current state first, live events follow
+			send('queue', JSON.stringify(getQueue()));
+			send('logs', JSON.stringify(getRecentLogs()));
+			send('feeds', JSON.stringify(getFeedCheckStatus()));
+			void getConversionStatus().then((s) => send('conversion', JSON.stringify(s)));
 			// Keepalive every 15s to prevent proxy/browser timeouts
 			heartbeat = setInterval(() => {
 				try {

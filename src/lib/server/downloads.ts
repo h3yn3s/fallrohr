@@ -1,14 +1,16 @@
 import { spawn, type ChildProcess } from 'child_process';
 import { createHash } from 'crypto';
-import { mkdirSync, writeFileSync, unlinkSync, readdirSync, existsSync } from 'fs';
+import { mkdirSync, writeFileSync, unlinkSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { runCleanup } from '$lib/server/cleanup';
 import { generateThumbnail, probeResolution } from '$lib/server/media';
 import { enqueueConversion, cancelConversion } from '$lib/server/convert';
+import { startActivity, finishActivity } from '$lib/server/activity';
+import { emit } from '$lib/server/events';
 import { downloadFormatArgs } from '$lib/server/cast-targets';
-
-type Listener = (event: string, data: string) => void;
+import { formatBytes, formatSeconds } from '$lib/format';
+import type { QueueJob } from '$lib/job-types';
 
 export interface MetaOverrides {
 	title?: string;
@@ -16,21 +18,19 @@ export interface MetaOverrides {
 	uploadDate?: string;
 }
 
-export interface DownloadJob {
-	id: number;
-	videoUrl: string;
-	videoId?: string;
-	title?: string;
+export interface DownloadJob extends QueueJob {
 	metaOverrides?: MetaOverrides;
-	status: 'queued' | 'metadata' | 'downloading' | 'done' | 'error' | 'cancelled';
-	progress: number;
 	logs: string[];
+	/** Open history entry, unset once the outcome is recorded */
+	activityId?: string;
+	facts: [string, string][];
+	fileSize?: number;
+	finishedAt?: number;
 }
 
 const jobs: DownloadJob[] = [];
 const activeProcs = new Map<number, ChildProcess>();
 const activeTimers = new Map<number, ReturnType<typeof setTimeout>>();
-const listeners: Set<Listener> = new Set();
 let nextId = 1;
 let processing = false;
 
@@ -69,12 +69,36 @@ function clearJobTimeout(jobId: number) {
 	}
 }
 
-export function getQueue() {
-	return jobs.map(({ logs: _l, metaOverrides: _m, ...rest }) => rest);
+function toPublic(job: DownloadJob): QueueJob {
+	return {
+		id: job.id,
+		videoUrl: job.videoUrl,
+		videoId: job.videoId,
+		title: job.title,
+		status: job.status,
+		progress: job.progress,
+		source: job.source,
+		queuedAt: job.queuedAt,
+		startedAt: job.startedAt,
+		speed: job.speed,
+		eta: job.eta
+	};
 }
 
-export function getJobLogs(jobId: number) {
-	return jobs.find((j) => j.id === jobId)?.logs ?? [];
+export function getQueue(): QueueJob[] {
+	return jobs.map(toPublic);
+}
+
+/** Recent output of every unfinished or failed job, for browsers that just connected. */
+export function getRecentLogs(): Record<number, string[]> {
+	const logs: Record<number, string[]> = {};
+	for (const j of jobs) {
+		if (j.status === 'done' || j.status === 'cancelled') continue;
+		// Lines still waiting in the batch reach the new client with the next flush
+		const pending = pendingLogs.get(j.id)?.length ?? 0;
+		logs[j.id] = j.logs.slice(0, j.logs.length - pending).slice(-200);
+	}
+	return logs;
 }
 
 function isSafeUrl(s: string): boolean {
@@ -89,7 +113,8 @@ function isSafeUrl(s: string): boolean {
 export function enqueue(
 	videoUrl: string,
 	videoId?: string,
-	metaOverrides?: MetaOverrides
+	metaOverrides?: MetaOverrides,
+	source = 'You'
 ): DownloadJob {
 	if (!isSafeUrl(videoUrl)) {
 		throw new Error('Invalid URL: only http/https allowed');
@@ -110,15 +135,25 @@ export function enqueue(
 		videoUrl,
 		videoId,
 		metaOverrides,
+		title: metaOverrides?.title,
 		status: 'queued',
 		progress: 0,
-		logs: []
+		logs: [],
+		source,
+		queuedAt: new Date().toISOString(),
+		facts: []
 	};
+	job.activityId = startActivity({
+		type: 'download',
+		title: job.title ?? videoUrl,
+		videoId,
+		source
+	});
 	jobs.push(job);
 	console.log(
 		`[queue] enqueued job#${job.id} url=${videoUrl} queue_depth=${jobs.filter((j) => j.status === 'queued').length}`
 	);
-	emit('queue', JSON.stringify(getQueue()));
+	emit('queue', getQueue());
 
 	if (!processing) processNext();
 	return job;
@@ -144,7 +179,7 @@ export function cancelJob(jobId: number) {
 	markFinished(job);
 	jobLog(job, 'Cancelled.');
 	jobUpdate(job);
-	cleanupFiles(job.videoId);
+	void cleanupFiles(job.videoId);
 
 	if (wasActive) processNext();
 }
@@ -163,17 +198,22 @@ export function cancelAll() {
 		}
 		job.status = 'cancelled';
 		markFinished(job);
-		cleanupFiles(job.videoId);
+		void cleanupFiles(job.videoId);
 	}
 	processing = false;
-	emit('queue', JSON.stringify(getQueue()));
+	emit('queue', getQueue());
 }
 
-function cleanupFiles(videoId?: string) {
+/** Remove what a cancelled or failed download left behind, but never a finished earlier one. */
+async function cleanupFiles(videoId?: string) {
 	if (!videoId) return;
+	const db = await getDb();
+	const keep = db.data.videos.some((v) => v.id === videoId && v.local)
+		? [`${videoId}.mp4`, `${videoId}.jpg`]
+		: [];
 	try {
 		for (const file of readdirSync(DOWNLOAD_DIR)) {
-			if (file.startsWith(videoId)) {
+			if (file.startsWith(videoId) && !keep.includes(file)) {
 				try {
 					unlinkSync(join(DOWNLOAD_DIR, file));
 				} catch {
@@ -183,34 +223,6 @@ function cleanupFiles(videoId?: string) {
 		}
 	} catch {
 		// dir may not exist
-	}
-}
-
-export function subscribe(listener: Listener): () => void {
-	// Send current queue state
-	listener('queue', JSON.stringify(getQueue()));
-	listeners.add(listener);
-	console.log(`[sse] client connected (${listeners.size} total)`);
-	return () => {
-		listeners.delete(listener);
-		console.log(`[sse] client disconnected (${listeners.size} remaining)`);
-	};
-}
-
-function emit(event: string, data: string) {
-	const t0 = performance.now();
-	let failed = 0;
-	for (const listener of listeners) {
-		try {
-			listener(event, data);
-		} catch {
-			listeners.delete(listener);
-			failed++;
-		}
-	}
-	const ms = (performance.now() - t0).toFixed(1);
-	if (parseFloat(ms) > 5 || failed > 0) {
-		console.log(`[sse] emit ${event} to ${listeners.size} clients took ${ms}ms (${failed} failed)`);
 	}
 }
 
@@ -226,7 +238,7 @@ function scheduleLogFlush() {
 function flushLogs() {
 	logFlushTimer = null;
 	for (const [jobId, lines] of pendingLogs) {
-		emit('log', JSON.stringify({ id: jobId, lines }));
+		emit('log', { id: jobId, lines });
 	}
 	pendingLogs.clear();
 }
@@ -254,18 +266,16 @@ function scheduleUpdateFlush() {
 function flushUpdates() {
 	updateFlushTimer = null;
 	for (const [, job] of pendingUpdates) {
-		const { logs: _l, metaOverrides: _m, ...rest } = job;
-		emit('update', JSON.stringify(rest));
+		emit('update', toPublic(job));
 	}
 	pendingUpdates.clear();
 }
 
 function jobUpdate(job: DownloadJob) {
-	const { logs: _l, metaOverrides: _m, ...rest } = job;
 	// Status changes are sent immediately; progress-only updates are throttled
-	if (job.status !== 'downloading' || rest.progress >= 100) {
+	if (job.status !== 'downloading' || job.progress >= 100) {
 		pendingUpdates.delete(job.id);
-		emit('update', JSON.stringify(rest));
+		emit('update', toPublic(job));
 	} else {
 		pendingUpdates.set(job.id, job);
 		scheduleUpdateFlush();
@@ -279,8 +289,8 @@ function pruneFinished() {
 		const j = jobs[i];
 		if (
 			(j.status === 'done' || j.status === 'error' || j.status === 'cancelled') &&
-			(j as DownloadJob & { _finishedAt?: number })._finishedAt &&
-			(j as DownloadJob & { _finishedAt?: number })._finishedAt! < cutoff
+			j.finishedAt &&
+			j.finishedAt < cutoff
 		) {
 			jobs.splice(i, 1);
 		}
@@ -288,7 +298,48 @@ function pruneFinished() {
 }
 
 function markFinished(job: DownloadJob) {
-	(job as DownloadJob & { _finishedAt: number })._finishedAt = Date.now();
+	job.finishedAt = Date.now();
+	// Callers still log the reason after this, so record once they are through
+	queueMicrotask(() => recordOutcome(job));
+}
+
+/** Close the history entry. Runs once per job, later calls are ignored. */
+function recordOutcome(job: DownloadJob) {
+	if (!job.activityId) return;
+	const id = job.activityId;
+	job.activityId = undefined;
+
+	const lines = job.logs.filter((l) => !/^\[download\]\s+[\d.]+%/.test(l));
+	const facts: [string, string][] = [['URL', job.videoUrl], ...job.facts];
+	if (job.startedAt) {
+		const started = Date.parse(job.startedAt);
+		facts.push(['Waited', formatSeconds((started - Date.parse(job.queuedAt)) / 1000)]);
+		facts.push(['Took', formatSeconds((Date.now() - started) / 1000)]);
+	}
+	const common = { title: job.title ?? job.videoUrl, videoId: job.videoId, facts };
+
+	if (job.status === 'done') {
+		finishActivity(id, {
+			...common,
+			status: 'done',
+			summary: job.fileSize
+				? `Downloaded, ${formatBytes(job.fileSize)}.`
+				: job.videoId
+					? 'yt-dlp reported success, but no video file was found.'
+					: lines.at(-1),
+			diskDelta: job.fileSize
+		});
+	} else if (job.status === 'cancelled') {
+		finishActivity(id, { ...common, status: 'cancelled', summary: 'Cancelled by you.' });
+	} else {
+		const error = lines.findLast((l) => l.startsWith('ERROR:')) ?? lines.at(-1);
+		finishActivity(id, {
+			...common,
+			status: 'failed',
+			summary: error?.slice(0, 500) ?? 'Download failed.',
+			log: lines.slice(-30)
+		});
+	}
 }
 
 const PLAYLIST_HOSTS = [
@@ -330,6 +381,7 @@ function runJob(job: DownloadJob) {
 	mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
 	job.status = 'metadata';
+	job.startedAt = new Date().toISOString();
 	jobUpdate(job);
 
 	// Skip playlist resolve when we already know it's a single video
@@ -407,7 +459,8 @@ function runJob(job: DownloadJob) {
 			for (const entry of entries) {
 				const videoUrl = (entry.url ?? entry.webpage_url ?? entry.original_url) as string;
 				const videoId = entry.id as string | undefined;
-				if (videoUrl) enqueue(videoUrl, videoId, job.metaOverrides);
+				if (videoUrl)
+					enqueue(videoUrl, videoId, job.metaOverrides, `Playlist, added by: ${job.source}`);
 			}
 			job.status = 'done';
 			job.title = `Playlist (${entries.length} videos)`;
@@ -553,6 +606,8 @@ function runSingleVideo(job: DownloadJob) {
 				const match = line.match(/(\d+\.?\d*)%/);
 				if (match) {
 					job.progress = parseFloat(match[1]);
+					job.speed = line.match(/ at\s+(\S+\/s)/)?.[1];
+					job.eta = line.match(/ETA\s+([\d:]+)/)?.[1];
 					jobUpdate(job);
 				}
 			}
@@ -616,7 +671,15 @@ function runSingleVideo(job: DownloadJob) {
 					db.data.videos = db.data.videos.filter((v) => v.id !== videoId);
 					db.data.videos.push(meta);
 					await db.write();
-					await runCleanup();
+					try {
+						job.fileSize = statSync(outPath).size;
+						job.facts.push(['Size', formatBytes(job.fileSize)]);
+					} catch {
+						// size is only informational
+					}
+					job.facts.push(['Channel', meta.uploader || 'Unknown']);
+					job.facts.push(['Resolution', meta.resolution || 'unknown']);
+					await runCleanup('New download');
 					if (castMode && meta.local) enqueueConversion(videoId);
 				} else {
 					job.status = 'error';
