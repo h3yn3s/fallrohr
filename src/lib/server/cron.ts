@@ -1,9 +1,10 @@
 import { getDb, type CronLogEntry, type AggregatedCronLogEntry, type ChannelResult } from '$lib/db';
-import { fetchFeed, fetchAllFeeds } from '$lib/server/feeds';
+import { fetchFeedCached, fetchAllFeeds } from '$lib/server/feeds';
 import { enqueue } from '$lib/server/downloads';
 import { runCleanup } from '$lib/server/cleanup';
 import { recordActivity } from '$lib/server/activity';
 import { emit } from '$lib/server/events';
+import { getYoutubeBlock } from '$lib/server/youtube';
 import type { FeedCheckStatus } from '$lib/job-types';
 
 const INTERVAL_MS = 60 * 60 * 1000; // 1 hour
@@ -37,6 +38,14 @@ export function checkFeeds(trigger: 'cron' | 'manual' = 'cron'): Promise<void> {
 	return activeCheck;
 }
 
+function scheduledCheck() {
+	if (getYoutubeBlock()) {
+		console.log('[cron] channel check skipped, YouTube is on hold');
+		return;
+	}
+	void checkFeeds('cron');
+}
+
 async function runCheck(trigger: 'cron' | 'manual') {
 	const db = await getDb();
 	const entry: CronLogEntry = {
@@ -63,7 +72,7 @@ async function runCheck(trigger: 'cron' | 'manual') {
 			const { keepUnwatched } = db.data.settings;
 
 			for (const sub of autoSubs) {
-				const items = await fetchFeed(sub, onFeedError);
+				const items = await fetchFeedCached(sub, onFeedError);
 				const subAddedAt = new Date(sub.addedAt).getTime();
 
 				const newItems = items
@@ -290,11 +299,11 @@ export function startCron() {
 	nextRunAt = new Date(Date.now() + 10000).toISOString();
 	setTimeout(() => {
 		nextRunAt = firstInterval;
-		void checkFeeds('cron');
+		scheduledCheck();
 	}, 10000).unref();
 	timer = setInterval(() => {
 		nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
-		void checkFeeds('cron');
+		scheduledCheck();
 	}, INTERVAL_MS);
 	// Don't keep the process alive after the server has shut down
 	timer.unref();

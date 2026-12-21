@@ -10,10 +10,7 @@ const CACHE_TTL = 5 * 60 * 1000;
 type FeedErrorHandler = (sub: Subscription, error: string) => void;
 
 /** Returns an empty list when the feed can't be fetched and reports why to onError. */
-export async function fetchFeed(
-	sub: Subscription,
-	onError?: FeedErrorHandler
-): Promise<FeedItem[]> {
+async function fetchFeed(sub: Subscription, onError?: FeedErrorHandler): Promise<FeedItem[]> {
 	try {
 		const res = await fetch(sub.feedUrl);
 		if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -43,7 +40,10 @@ export async function fetchFeed(
 	}
 }
 
-async function fetchFeedCached(sub: Subscription, onError?: FeedErrorHandler): Promise<FeedItem[]> {
+export async function fetchFeedCached(
+	sub: Subscription,
+	onError?: FeedErrorHandler
+): Promise<FeedItem[]> {
 	const cached = feedCache.get(sub.channelId);
 	if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
 		if (cached.error) onError?.(sub, cached.error);

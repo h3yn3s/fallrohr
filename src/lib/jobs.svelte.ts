@@ -1,5 +1,5 @@
 // Live state of all background work, fed by the server's event stream
-import type { ConversionStatus, FeedCheckStatus, QueueJob } from '$lib/job-types';
+import type { ConversionStatus, FeedCheckStatus, QueueJob, YoutubeBlock } from '$lib/job-types';
 
 const MAX_LOG_LINES = 200;
 
@@ -8,9 +8,11 @@ export const jobs = $state<{
 	logs: Record<number, string[]>;
 	conversion: ConversionStatus | null;
 	feeds: FeedCheckStatus | null;
+	/** Set while YouTube downloads are on hold */
+	youtube: YoutubeBlock | null;
 	/** Goes up whenever the history has a new entry */
 	activityVersion: number;
-}>({ queue: [], logs: {}, conversion: null, feeds: null, activityVersion: 0 });
+}>({ queue: [], logs: {}, conversion: null, feeds: null, youtube: null, activityVersion: 0 });
 
 /** Keep the state up to date, reconnecting when needed. Returns a stop function. */
 export function connectJobs(): () => void {
@@ -33,6 +35,7 @@ export function connectJobs(): () => void {
 		});
 		es.addEventListener('conversion', (e) => (jobs.conversion = JSON.parse(e.data)));
 		es.addEventListener('feeds', (e) => (jobs.feeds = JSON.parse(e.data)));
+		es.addEventListener('youtube', (e) => (jobs.youtube = JSON.parse(e.data)));
 		es.addEventListener('activity', () => jobs.activityVersion++);
 		es.addEventListener('error', () => {
 			es?.close();

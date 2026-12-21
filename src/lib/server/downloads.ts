@@ -9,6 +9,18 @@ import { enqueueConversion, cancelConversion } from '$lib/server/convert';
 import { startActivity, finishActivity } from '$lib/server/activity';
 import { emit } from '$lib/server/events';
 import { downloadFormatArgs } from '$lib/server/cast-targets';
+import {
+	findBlock,
+	getYoutubeBlock,
+	isSingleYoutubeVideo,
+	isYoutubeUrl,
+	onYoutubeResume,
+	pauseLeft,
+	reportBlock,
+	reportSuccess,
+	requestArgs,
+	startPause
+} from '$lib/server/youtube';
 import { formatBytes, formatSeconds } from '$lib/format';
 import type { QueueJob } from '$lib/job-types';
 
@@ -33,6 +45,7 @@ const activeProcs = new Map<number, ChildProcess>();
 const activeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 let nextId = 1;
 let processing = false;
+let pauseTimer: ReturnType<typeof setTimeout> | null = null;
 
 const METADATA_TIMEOUT = 2 * 60 * 1000; // 2 minutes for metadata
 const DOWNLOAD_TIMEOUT = 60 * 60 * 1000; // 60 minutes for download
@@ -56,6 +69,7 @@ function setJobTimeout(job: DownloadJob, ms: number, label: string) {
 			markFinished(job);
 			jobLog(job, `Timed out during ${label}`);
 			jobUpdate(job);
+			if (isYoutubeUrl(job.videoUrl)) startPause();
 			processNext();
 		}, ms)
 	);
@@ -181,7 +195,10 @@ export function cancelJob(jobId: number) {
 	jobUpdate(job);
 	void cleanupFiles(job.videoId);
 
-	if (wasActive) processNext();
+	if (wasActive) {
+		if (isYoutubeUrl(job.videoUrl)) startPause();
+		processNext();
+	}
 }
 
 export function cancelAll() {
@@ -361,9 +378,54 @@ function mayHavePlaylist(url: string): boolean {
 	}
 }
 
+function isActive(job: DownloadJob): boolean {
+	return job.status === 'metadata' || job.status === 'downloading';
+}
+
+/** Whether YouTube is blocking us. If so, the job goes back to the queue until the hold ends. */
+function requeueIfBlocked(job: DownloadJob, output: string[]): boolean {
+	if (!isYoutubeUrl(job.videoUrl)) return false;
+	const reason = findBlock(output);
+	if (!reason) return false;
+	reportBlock(reason);
+	job.status = 'queued';
+	job.startedAt = undefined;
+	job.progress = 0;
+	job.speed = undefined;
+	job.eta = undefined;
+	jobLog(job, 'YouTube is blocking requests. This download waits and is tried again later.');
+	// To the back, so that one troublesome video can't keep blocking the others
+	jobs.splice(jobs.indexOf(job), 1);
+	jobs.push(job);
+	emit('queue', getQueue());
+	processNext();
+	return true;
+}
+
+onYoutubeResume(() => {
+	if (!processing) processNext();
+});
+
 function processNext() {
 	pruneFinished();
-	const job = jobs.find((j) => j.status === 'queued');
+	if (pauseTimer) clearTimeout(pauseTimer);
+	pauseTimer = null;
+	// One at a time, also when a stopped command reports its end late
+	if (jobs.some(isActive)) return;
+
+	// Other sites don't have to wait for YouTube
+	const blocked = getYoutubeBlock() !== null;
+	const pause = pauseLeft();
+	const job = jobs.find(
+		(j) => j.status === 'queued' && ((!blocked && pause === 0) || !isYoutubeUrl(j.videoUrl))
+	);
+	if (!job && !blocked && jobs.some((j) => j.status === 'queued')) {
+		processing = false;
+		pauseTimer = setTimeout(processNext, pause);
+		pauseTimer.unref();
+		console.log(`[queue] next YouTube video in ${Math.ceil(pause / 1000)}s`);
+		return;
+	}
 	if (!job) {
 		processing = false;
 		console.log(`[queue] idle — no more queued jobs (${jobs.length} total in list)`);
@@ -386,7 +448,7 @@ function runJob(job: DownloadJob) {
 
 	// Skip playlist resolve when we already know it's a single video
 	// or when the URL isn't from a platform that supports playlists
-	if (job.videoId || !mayHavePlaylist(job.videoUrl)) {
+	if (job.videoId || !mayHavePlaylist(job.videoUrl) || isSingleYoutubeVideo(job.videoUrl)) {
 		runSingleVideo(job);
 		return;
 	}
@@ -394,7 +456,13 @@ function runJob(job: DownloadJob) {
 	jobLog(job, 'Resolving URL...');
 
 	// Step 1: Flat-playlist resolve to detect playlists
-	const resolveArgs = ['--flat-playlist', '--dump-json', '--', job.videoUrl];
+	const resolveArgs = [
+		'--flat-playlist',
+		'--dump-json',
+		...requestArgs(job.videoUrl),
+		'--',
+		job.videoUrl
+	];
 	jobLog(job, `$ yt-dlp ${resolveArgs.join(' ')}`);
 	const resolveStart = performance.now();
 	console.log(`[cmd] job#${job.id} spawn: yt-dlp --flat-playlist --dump-json`);
@@ -402,6 +470,7 @@ function runJob(job: DownloadJob) {
 	activeProcs.set(job.id, resolveProc);
 	setJobTimeout(job, METADATA_TIMEOUT, 'resolve');
 	let resolveBuf = '';
+	const errors: string[] = [];
 
 	resolveProc.stdout.on('data', (chunk: Buffer) => {
 		resolveBuf += chunk.toString();
@@ -410,18 +479,22 @@ function runJob(job: DownloadJob) {
 	resolveProc.stderr.on('data', (chunk: Buffer) => {
 		for (const line of chunk.toString().split('\n').filter(Boolean)) {
 			console.error(`[yt-dlp] job#${job.id} resolve: ${line}`);
+			errors.push(line);
 			jobLog(job, line);
 		}
 	});
 
 	resolveProc.on('close', (code) => {
+		if (isYoutubeUrl(job.videoUrl)) startPause();
 		activeProcs.delete(job.id);
 		clearJobTimeout(job.id);
 		const resolveSec = ((performance.now() - resolveStart) / 1000).toFixed(1);
 		console.log(`[cmd] job#${job.id} flat-playlist exited code=${code} after ${resolveSec}s`);
-		if (job.status === 'cancelled') return;
+		// Cancelled or timed out, which has been dealt with
+		if (!isActive(job)) return;
 
 		if (code !== 0) {
+			if (requeueIfBlocked(job, errors)) return;
 			job.status = 'error';
 			markFinished(job);
 			console.error(`[cmd] job#${job.id} flat-playlist FAILED url=${job.videoUrl}`);
@@ -487,7 +560,13 @@ function runJob(job: DownloadJob) {
 function runSingleVideo(job: DownloadJob) {
 	jobLog(job, 'Fetching video metadata...');
 
-	const metaArgs = ['--dump-json', '--no-download', '--', job.videoUrl];
+	const metaArgs = [
+		'--dump-json',
+		'--no-download',
+		...requestArgs(job.videoUrl),
+		'--',
+		job.videoUrl
+	];
 	jobLog(job, `$ yt-dlp ${metaArgs.join(' ')}`);
 	const metaStart = performance.now();
 	console.log(`[cmd] job#${job.id} spawn: yt-dlp --dump-json --no-download`);
@@ -495,6 +574,7 @@ function runSingleVideo(job: DownloadJob) {
 	activeProcs.set(job.id, metaProc);
 	setJobTimeout(job, METADATA_TIMEOUT, 'metadata');
 	let jsonBuf = '';
+	const errors: string[] = [];
 
 	metaProc.stdout.on('data', (chunk: Buffer) => {
 		jsonBuf += chunk.toString();
@@ -503,19 +583,23 @@ function runSingleVideo(job: DownloadJob) {
 	metaProc.stderr.on('data', (chunk: Buffer) => {
 		for (const line of chunk.toString().split('\n').filter(Boolean)) {
 			console.error(`[yt-dlp] job#${job.id} meta: ${line}`);
+			errors.push(line);
 			jobLog(job, line);
 		}
 	});
 
 	metaProc.on('close', async (code) => {
+		if (isYoutubeUrl(job.videoUrl)) startPause();
 		activeProcs.delete(job.id);
 		clearJobTimeout(job.id);
 		const metaSec = ((performance.now() - metaStart) / 1000).toFixed(1);
 		console.log(`[cmd] job#${job.id} metadata exited code=${code} after ${metaSec}s`);
 
-		if (job.status === 'cancelled') return;
+		// Cancelled or timed out, which has been dealt with
+		if (!isActive(job)) return;
 
 		if (code !== 0) {
+			if (requeueIfBlocked(job, errors)) return;
 			job.status = 'error';
 			markFinished(job);
 			console.error(`[cmd] job#${job.id} metadata FAILED url=${job.videoUrl}`);
@@ -585,6 +669,7 @@ function runSingleVideo(job: DownloadJob) {
 		);
 		const dlArgs = [
 			...formatArgs,
+			...requestArgs(job.videoUrl),
 			'--merge-output-format',
 			'mp4',
 			'--newline',
@@ -599,6 +684,8 @@ function runSingleVideo(job: DownloadJob) {
 		const dlProc = spawn('yt-dlp', dlArgs);
 		activeProcs.set(job.id, dlProc);
 		setJobTimeout(job, DOWNLOAD_TIMEOUT, 'download');
+
+		const dlErrors: string[] = [];
 
 		dlProc.stdout.on('data', (chunk: Buffer) => {
 			for (const line of chunk.toString().split('\n').filter(Boolean)) {
@@ -616,22 +703,27 @@ function runSingleVideo(job: DownloadJob) {
 		dlProc.stderr.on('data', (chunk: Buffer) => {
 			for (const line of chunk.toString().split('\n').filter(Boolean)) {
 				console.error(`[yt-dlp] job#${job.id} dl: ${line}`);
+				dlErrors.push(line);
 				jobLog(job, line);
 			}
 		});
 
 		dlProc.on('close', async (dlCode) => {
+			if (isYoutubeUrl(job.videoUrl)) startPause();
 			activeProcs.delete(job.id);
 			clearJobTimeout(job.id);
 			const dlSec = ((performance.now() - dlStart) / 1000).toFixed(1);
 			console.log(`[cmd] job#${job.id} download exited code=${dlCode} after ${dlSec}s`);
 
-			if (job.status === 'cancelled') return;
+			// Cancelled or timed out, which has been dealt with
+			if (!isActive(job)) return;
 
 			try {
+				if (dlCode !== 0 && requeueIfBlocked(job, dlErrors)) return;
 				const db = await getDb();
 
 				if (dlCode === 0) {
+					if (isYoutubeUrl(job.videoUrl)) reportSuccess();
 					job.status = 'done';
 					job.progress = 100;
 

@@ -67,6 +67,10 @@
 		await fetch(`/api/download${id === undefined ? '' : `?id=${id}`}`, { method: 'DELETE' });
 	}
 
+	async function retryYoutube() {
+		await fetch('/api/youtube/resume', { method: 'POST' });
+	}
+
 	/** Keep a log scrolled to its end unless the user scrolled up */
 	function follow(el: HTMLElement, lines: string[]) {
 		let atEnd = true;
@@ -212,6 +216,19 @@
 			</button>
 		{/if}
 	</div>
+	{#if jobs.youtube}
+		<div role="alert" class="alert alert-warning">
+			<div class="min-w-0">
+				<p class="font-medium">YouTube is blocking requests</p>
+				<p class="text-sm">
+					YouTube downloads and scheduled channel checks are on hold and continue by themselves in {formatSeconds(
+						(Date.parse(jobs.youtube.until) - now) / 1000
+					)}. Trying sooner can prolong the block.
+				</p>
+			</div>
+			<button class="btn whitespace-nowrap btn-sm" onclick={retryYoutube}>Try now</button>
+		</div>
+	{/if}
 	{#if downloads.length === 0}
 		<p class="text-sm text-base-content/60">No active downloads.</p>
 	{/if}
@@ -268,6 +285,8 @@
 			<p class="text-sm text-base-content/60">
 				{#if jobs.feeds.running}
 					Looking for new videos now.
+				{:else if jobs.youtube}
+					On hold while YouTube is blocking requests.
 				{:else}
 					{jobs.feeds.lastRunAt ? `Last at ${clock(jobs.feeds.lastRunAt)}. ` : ''}{jobs.feeds
 						.nextRunAt

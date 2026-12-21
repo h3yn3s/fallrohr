@@ -1,5 +1,6 @@
 import { JSONFilePreset } from 'lowdb/node';
 import { join } from 'path';
+import type { YoutubeBlock } from '$lib/job-types';
 
 export const DOWNLOAD_DIR = process.env.DATA_DIR || join(process.cwd(), 'downloads');
 
@@ -92,6 +93,7 @@ export interface DbSchema {
 	settings: Settings;
 	cronLog: CronLogEntry[];
 	cronLogAggregated: AggregatedCronLogEntry[];
+	youtubeBlock?: YoutubeBlock | null;
 }
 
 const DB_PATH = join(DOWNLOAD_DIR, 'db.json');

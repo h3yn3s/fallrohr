@@ -104,7 +104,7 @@
 	});
 
 	// --- Jobs badge ---
-	const hasError = $derived(jobs.queue.some((j) => j.status === 'error'));
+	const hasError = $derived(!!jobs.youtube || jobs.queue.some((j) => j.status === 'error'));
 	const downloadCount = $derived(
 		jobs.queue.filter((j) => j.status !== 'done' && j.status !== 'cancelled').length
 	);
