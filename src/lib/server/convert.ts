@@ -1,8 +1,8 @@
 // Background conversion of downloaded videos into a Chromecast-safe format.
 //
-// Target (works on every Cast device incl. 1st-gen Chromecast and Nest Hubs that
-// can do 1080p): MP4 container, H.264 High profile, 8-bit yuv420p, <=1080p,
-// <=60fps, AAC-LC audio. See https://developers.google.com/cast/docs/media
+// Output is the same for every cast target: MP4 container, H.264 High profile,
+// 8-bit yuv420p, <=1080p, <=60fps, AAC-LC audio. Which files need converting
+// depends on the selected target, see cast-targets.ts.
 //
 // Design:
 // - One conversion at a time, ffmpeg runs at the lowest CPU priority (nice 19)
@@ -20,7 +20,14 @@ import { spawn, execFile, type ChildProcess } from 'child_process';
 import { existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
 import { setPriority } from 'os';
 import { join } from 'path';
-import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { getDb, DOWNLOAD_DIR, type CastTarget } from '$lib/db';
+import {
+	audioIssues,
+	isAudioCastable,
+	isVideoCastable,
+	videoIssues,
+	type VideoStream
+} from '$lib/server/cast-targets';
 import { startActivity, finishActivity, recordActivity } from '$lib/server/activity';
 import { emit } from '$lib/server/events';
 import { formatBytes, formatSeconds } from '$lib/format';
@@ -36,22 +43,9 @@ const TMP_SUFFIX = '.cast.tmp.mp4';
 const MAX_HEIGHT = 1080;
 const MAX_WIDTH = 1920;
 const MAX_FPS = 60;
-// H.264 level 4.2 (1080p60) is the highest every 1080p Chromecast decodes
-const MAX_LEVEL = 42;
-const OK_AUDIO = new Set(['aac', 'mp3']);
-const OK_PIX_FMT = new Set(['yuv420p', 'yuvj420p']);
-const OK_H264_PROFILES = new Set(['constrained baseline', 'baseline', 'main', 'high']);
 
 export interface StreamInfo {
-	video?: {
-		codec: string;
-		profile: string;
-		pixFmt: string;
-		level: number;
-		width: number;
-		height: number;
-		fps: number;
-	};
+	video?: VideoStream;
 	audio?: { codec: string };
 	duration: number;
 }
@@ -72,6 +66,8 @@ const stopped = new Map<string, string>();
 let pausedSince = 0;
 let pausedMs = 0;
 let shuttingDown = false;
+// Set while running work stops after a target change; nothing new starts then
+let recheckPending = false;
 
 function parseFps(rate: string | undefined): number {
 	if (!rate) return 0;
@@ -121,43 +117,18 @@ export function probeStreams(path: string): Promise<StreamInfo | null> {
 	});
 }
 
-export function planConversion(info: StreamInfo): ConversionPlan {
-	const v = info.video;
-	if (v) {
-		const videoOk =
-			v.codec === 'h264' &&
-			OK_H264_PROFILES.has(v.profile) &&
-			OK_PIX_FMT.has(v.pixFmt) &&
-			v.level <= MAX_LEVEL &&
-			v.height <= MAX_HEIGHT &&
-			v.width <= MAX_WIDTH &&
-			v.fps <= MAX_FPS + 0.5;
-		if (!videoOk) return 'full';
-	}
-	if (info.audio && !OK_AUDIO.has(info.audio.codec)) return 'audio';
+export function planConversion(info: StreamInfo, target: CastTarget): ConversionPlan {
+	if (info.video && !isVideoCastable(info.video, target)) return 'full';
+	if (info.audio && !isAudioCastable(info.audio.codec)) return 'audio';
 	return 'none';
 }
 
 /** Say in words why planConversion wants to touch this file. */
-export function explainPlan(info: StreamInfo): string {
-	const v = info.video;
-	const why: string[] = [];
-	if (v) {
-		if (v.codec !== 'h264') why.push(`video is ${v.codec.toUpperCase()}, needs H.264`);
-		else {
-			if (!OK_H264_PROFILES.has(v.profile)) why.push(`H.264 profile "${v.profile}" not supported`);
-			if (v.level > MAX_LEVEL) why.push(`H.264 level ${v.level / 10} is above ${MAX_LEVEL / 10}`);
-		}
-		if (!OK_PIX_FMT.has(v.pixFmt)) why.push(`pixel format ${v.pixFmt}, needs 8-bit yuv420p`);
-		if (v.height > MAX_HEIGHT || v.width > MAX_WIDTH) {
-			why.push(`${v.width}x${v.height} is larger than ${MAX_WIDTH}x${MAX_HEIGHT}`);
-		}
-		if (v.fps > MAX_FPS + 0.5) why.push(`${Math.round(v.fps)} fps is above ${MAX_FPS}`);
-	}
-	if (info.audio && !OK_AUDIO.has(info.audio.codec)) {
-		why.push(`audio is ${info.audio.codec.toUpperCase()}, needs AAC`);
-	}
-	return why.join('; ');
+function explainPlan(info: StreamInfo, target: CastTarget): string {
+	return [
+		...(info.video ? videoIssues(info.video, target) : []),
+		...(info.audio ? audioIssues(info.audio.codec) : [])
+	].join('; ');
 }
 
 function describe(info: StreamInfo): string {
@@ -290,7 +261,7 @@ async function checkVideo(
 		return null;
 	}
 
-	const plan = planConversion(info);
+	const plan = planConversion(info, db.data.settings.castTarget);
 	if (plan === 'none') {
 		video.castStatus = 'ok';
 		await db.write();
@@ -299,7 +270,7 @@ async function checkVideo(
 			status: 'done',
 			title: video.title,
 			videoId: id,
-			summary: 'Already plays on Chromecast, nothing to convert.',
+			summary: 'Already plays on the selected Chromecast, nothing to convert.',
 			facts: [['Format', describe(info)]],
 			routine: true
 		});
@@ -317,7 +288,7 @@ async function checkLoop() {
 	if (checking) return;
 	checking = true;
 	try {
-		while (toCheck.length > 0) {
+		while (toCheck.length > 0 && !recheckPending) {
 			const db = await getDb();
 			if (db.data.settings.castConversion === false) {
 				toCheck = [];
@@ -330,7 +301,7 @@ async function checkLoop() {
 				if (checked && toCheck[0] === id && current?.id !== id && !queue.includes(id)) {
 					waiting.set(id, {
 						plan: checked.plan,
-						reason: explainPlan(checked.info),
+						reason: explainPlan(checked.info, db.data.settings.castTarget),
 						size: statSync(join(DOWNLOAD_DIR, `${id}.mp4`)).size
 					});
 					const firstFull = queue.findIndex((q) => waiting.get(q)?.plan === 'full');
@@ -361,7 +332,7 @@ async function convertOne(id: string) {
 
 	stopped.delete(id);
 	const checked = await checkVideo(id);
-	if (!checked) return;
+	if (!checked || recheckPending) return;
 	// Switched off or paused while checking
 	if (db.data.settings.castConversion === false) return;
 	if (db.data.settings.conversionPaused) {
@@ -372,7 +343,7 @@ async function convertOne(id: string) {
 
 	const before = statSync(src);
 	const threads = db.data.settings.conversionThreads || 2;
-	const reason = explainPlan(info);
+	const reason = explainPlan(info, db.data.settings.castTarget);
 	current = {
 		id,
 		title: video.title,
@@ -489,7 +460,7 @@ async function loop() {
 	if (running) return;
 	running = true;
 	try {
-		while (queue.length > 0) {
+		while (queue.length > 0 && !recheckPending) {
 			const db = await getDb();
 			if (db.data.settings.castConversion === false) {
 				queue = [];
@@ -618,17 +589,29 @@ export function stopAll() {
 }
 
 /**
- * Forget the queue and check every video without a castStatus from scratch, for
- * when the rules for what needs converting have changed. The reason is shown in
- * the history for a conversion that gets interrupted by this.
+ * Forget all earlier results and check every video again. Used when the cast
+ * target changes, because castStatus only holds for the target it was set for.
+ * Videos the user skipped stay skipped. The reason is shown in the history for a
+ * conversion that gets interrupted by this.
  */
 export async function recheckLibrary(reason: string) {
+	// A recheck that hasn't started yet picks up the newest target anyway
+	if (recheckPending) return;
+	recheckPending = true;
 	toCheck = [];
 	queue = [];
 	waiting.clear();
 	killCurrent(reason);
-	// Wait for the old run to wind down, or its video would be left out
+	// Let running work stop first, or it would record a result for the old target
 	while (running || checking) await new Promise((r) => setTimeout(r, 50));
+	recheckPending = false;
+	const db = await getDb();
+	for (const v of db.data.videos) {
+		if (v.castStatus === 'skipped') continue;
+		delete v.castStatus;
+		delete v.castError;
+	}
+	await db.write();
 	await scanLibrary();
 }
 
