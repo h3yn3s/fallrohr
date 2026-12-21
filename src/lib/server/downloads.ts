@@ -6,6 +6,7 @@ import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { runCleanup } from '$lib/server/cleanup';
 import { generateThumbnail, probeResolution } from '$lib/server/media';
 import { enqueueConversion, cancelConversion } from '$lib/server/convert';
+import { downloadFormatArgs } from '$lib/server/cast-targets';
 
 type Listener = (event: string, data: string) => void;
 
@@ -523,17 +524,14 @@ function runSingleVideo(job: DownloadJob) {
 		const outPath = join(DOWNLOAD_DIR, `${videoId}.mp4`);
 		const db = await getDb();
 		const castMode = db.data.settings.castConversion !== false;
-		// Chromecast tops out at 1080p H.264, so in cast mode don't fetch more
-		// than we'd keep, and prefer H.264/AAC streams so most downloads need no
-		// re-encode at all (YouTube offers H.264 up to 1080p).
-		const maxRes = Math.min(
+		// In cast mode prefer formats the selected Chromecast plays directly, so
+		// most downloads need no re-encode at all.
+		const { maxRes, args: formatArgs } = downloadFormatArgs(
 			db.data.settings.maxResolution || 1080,
-			castMode ? 1080 : Number.MAX_SAFE_INTEGER
+			castMode ? db.data.settings.castTarget : null
 		);
 		const dlArgs = [
-			'-f',
-			`bestvideo[height<=${maxRes}]+bestaudio/best[height<=${maxRes}]/best`,
-			...(castMode ? ['-S', `res:${maxRes},vcodec:h264,acodec:aac`] : []),
+			...formatArgs,
 			'--merge-output-format',
 			'mp4',
 			'--newline',

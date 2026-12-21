@@ -38,6 +38,19 @@
 
 	const threadOptions = [1, 2, 4];
 
+	const castTargets = [
+		{
+			value: 'standard',
+			label: 'Standard',
+			hint: 'Plays H.264 up to 1080p. New downloads are capped at 1080p. VP9, HEVC and AV1 videos are re-encoded.'
+		},
+		{
+			value: 'ultra',
+			label: 'Chromecast Ultra',
+			hint: 'Also plays VP9 and HEVC up to 4K, so those videos keep their picture untouched. AV1 videos are still re-encoded to H.264 at up to 1080p. For 4K downloads, raise the maximum resolution above.'
+		}
+	];
+
 	type ConversionStatus = {
 		enabled: boolean;
 		current: { id: string; title: string; mode: string; progress: number } | null;
@@ -200,11 +213,11 @@
 			<div>
 				<h3 class="font-semibold">Chromecast compatibility</h3>
 				<p class="text-sm text-base-content/60">
-					Makes every downloaded video castable: H.264 + AAC in MP4, at most 1080p. New downloads
-					prefer H.264 streams and are capped at 1080p, so usually nothing needs converting.
-					Anything else (AV1, VP9, HEVC, Opus audio, uploads) is re-encoded in the background, one
-					video at a time at the lowest CPU priority. This can take a long time on small machines;
-					videos stay playable meanwhile.
+					Makes every downloaded video play on your Chromecast. New downloads prefer formats it
+					plays directly, so usually nothing needs converting. Other videos are re-encoded in the
+					background, one at a time at the lowest CPU priority, and replace the original. Opus audio
+					is converted to AAC without touching the picture. Re-encoding can take a long time on
+					small machines; videos stay playable meanwhile.
 				</p>
 			</div>
 			<label class="flex cursor-pointer items-center justify-between">
@@ -216,6 +229,25 @@
 					onchange={() => updateSetting('castConversion', !settings.castConversion)}
 				/>
 			</label>
+			<div>
+				<p class="mb-2 text-sm">Chromecast model</p>
+				<div class="flex flex-wrap gap-2">
+					{#each castTargets as t}
+						<button
+							class="btn btn-sm"
+							class:btn-primary={settings.castTarget === t.value}
+							class:btn-ghost={settings.castTarget !== t.value}
+							onclick={() => updateSetting('castTarget', t.value)}
+						>
+							{t.label}
+						</button>
+					{/each}
+				</div>
+				<p class="mt-1 text-xs text-base-content/50">
+					{castTargets.find((t) => t.value === settings.castTarget)?.hint}
+					Changing this checks all videos again.
+				</p>
+			</div>
 			<div>
 				<p class="mb-2 text-sm">CPU threads for re-encoding</p>
 				<div class="flex flex-wrap gap-2">

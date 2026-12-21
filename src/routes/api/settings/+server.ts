@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { getDb } from '$lib/db';
-import { scanLibrary, stopAll } from '$lib/server/convert';
+import { isCastTarget } from '$lib/server/cast-targets';
+import { recheckLibrary, scanLibrary, stopAll } from '$lib/server/convert';
 
 export async function GET() {
 	const db = await getDb();
@@ -26,6 +27,9 @@ export async function PATCH({ request }) {
 	if (typeof body.castConversion === 'boolean') {
 		db.data.settings.castConversion = body.castConversion;
 	}
+	const targetChanged =
+		isCastTarget(body.castTarget) && body.castTarget !== db.data.settings.castTarget;
+	if (targetChanged) db.data.settings.castTarget = body.castTarget;
 	if (
 		typeof body.conversionThreads === 'number' &&
 		Number.isInteger(body.conversionThreads) &&
@@ -37,7 +41,8 @@ export async function PATCH({ request }) {
 
 	await db.write();
 
-	if (body.castConversion === true) await scanLibrary();
+	if (targetChanged) await recheckLibrary();
+	else if (body.castConversion === true) await scanLibrary();
 	if (body.castConversion === false) stopAll();
 
 	return json(db.data.settings);

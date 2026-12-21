@@ -20,7 +20,8 @@ export interface VideoMeta {
 	local: boolean;
 	seen: boolean;
 	channelId: string;
-	// Chromecast compatibility: 'ok' = file is castable (checked or converted),
+	// Chromecast compatibility: 'ok' = file is castable on the selected
+	// castTarget (checked or converted),
 	// 'failed' = conversion failed (see castError). Unset = not checked yet.
 	castStatus?: 'ok' | 'failed';
 	castError?: string;
@@ -44,12 +45,16 @@ export interface FeedItem {
 	url: string;
 }
 
+// Which Chromecast videos have to play on, see $lib/server/cast-targets
+export type CastTarget = 'standard' | 'ultra';
+
 export interface Settings {
 	keepUnwatched: number;
 	keepWatched: number;
 	maxResolution: number;
 	defaultView: 'grid' | 'list';
 	castConversion: boolean;
+	castTarget: CastTarget;
 	conversionThreads: number;
 }
 
@@ -103,6 +108,7 @@ export async function getDb() {
 				maxResolution: 1080,
 				defaultView: 'grid' as const,
 				castConversion: true,
+				castTarget: 'standard' as const,
 				conversionThreads: 2
 			},
 			cronLog: [],
@@ -116,11 +122,13 @@ export async function getDb() {
 			maxResolution: 1080,
 			defaultView: 'grid',
 			castConversion: true,
+			castTarget: 'standard',
 			conversionThreads: 2
 		};
 		dbInstance.data.settings.maxResolution ??= 1080;
 		dbInstance.data.settings.defaultView ??= 'grid';
 		dbInstance.data.settings.castConversion ??= true;
+		dbInstance.data.settings.castTarget ??= 'standard';
 		dbInstance.data.settings.conversionThreads ??= 2;
 		// Audio-only (m4a) extraction was removed
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
