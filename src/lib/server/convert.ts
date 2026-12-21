@@ -1,8 +1,8 @@
 // Background conversion of downloaded videos into a Chromecast-safe format.
 //
-// Target (works on every Cast device incl. 1st-gen Chromecast and Nest Hubs that
-// can do 1080p): MP4 container, H.264 High profile, 8-bit yuv420p, <=1080p,
-// <=60fps, AAC-LC audio. See https://developers.google.com/cast/docs/media
+// Output is the same for every cast target: MP4 container, H.264 High profile,
+// 8-bit yuv420p, <=1080p, <=60fps, AAC-LC audio. Which files need converting
+// depends on the selected target, see cast-targets.ts.
 //
 // Design:
 // - One conversion at a time, ffmpeg runs at the lowest CPU priority (nice 19)
@@ -20,28 +20,16 @@ import { spawn, execFile, type ChildProcess } from 'child_process';
 import { existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
 import { setPriority } from 'os';
 import { join } from 'path';
-import { getDb, DOWNLOAD_DIR } from '$lib/db';
+import { getDb, DOWNLOAD_DIR, type CastTarget } from '$lib/db';
+import { isAudioCastable, isVideoCastable, type VideoStream } from '$lib/server/cast-targets';
 
 const TMP_SUFFIX = '.cast.tmp.mp4';
 const MAX_HEIGHT = 1080;
 const MAX_WIDTH = 1920;
 const MAX_FPS = 60;
-// H.264 level 4.2 (1080p60) is the highest every 1080p Chromecast decodes
-const MAX_LEVEL = 42;
-const OK_AUDIO = new Set(['aac', 'mp3']);
-const OK_PIX_FMT = new Set(['yuv420p', 'yuvj420p']);
-const OK_H264_PROFILES = new Set(['constrained baseline', 'baseline', 'main', 'high']);
 
 export interface StreamInfo {
-	video?: {
-		codec: string;
-		profile: string;
-		pixFmt: string;
-		level: number;
-		width: number;
-		height: number;
-		fps: number;
-	};
+	video?: VideoStream;
 	audio?: { codec: string };
 	duration: number;
 }
@@ -63,6 +51,8 @@ let initialized = false;
 // Ids whose ffmpeg was killed on purpose, so the exit isn't recorded as a failure
 const stopped = new Set<string>();
 let shuttingDown = false;
+// Set while the running video finishes stopping after a target change
+let recheckPending = false;
 
 function parseFps(rate: string | undefined): number {
 	if (!rate) return 0;
@@ -112,20 +102,9 @@ export function probeStreams(path: string): Promise<StreamInfo | null> {
 	});
 }
 
-export function planConversion(info: StreamInfo): ConversionPlan {
-	const v = info.video;
-	if (v) {
-		const videoOk =
-			v.codec === 'h264' &&
-			OK_H264_PROFILES.has(v.profile) &&
-			OK_PIX_FMT.has(v.pixFmt) &&
-			v.level <= MAX_LEVEL &&
-			v.height <= MAX_HEIGHT &&
-			v.width <= MAX_WIDTH &&
-			v.fps <= MAX_FPS + 0.5;
-		if (!videoOk) return 'full';
-	}
-	if (info.audio && !OK_AUDIO.has(info.audio.codec)) return 'audio';
+export function planConversion(info: StreamInfo, target: CastTarget): ConversionPlan {
+	if (info.video && !isVideoCastable(info.video, target)) return 'full';
+	if (info.audio && !isAudioCastable(info.audio.codec)) return 'audio';
 	return 'none';
 }
 
@@ -234,6 +213,7 @@ async function convertOne(id: string) {
 	if (!existsSync(src)) return;
 
 	const info = await probeStreams(src);
+	if (recheckPending) return;
 	if (!info) {
 		video.castStatus = 'failed';
 		video.castError = 'ffprobe could not read the file';
@@ -241,7 +221,7 @@ async function convertOne(id: string) {
 		return;
 	}
 
-	const plan = planConversion(info);
+	const plan = planConversion(info, db.data.settings.castTarget);
 	if (plan === 'none') {
 		video.castStatus = 'ok';
 		await db.write();
@@ -328,6 +308,7 @@ async function loop() {
 		}
 	} finally {
 		running = false;
+		if (recheckPending && !shuttingDown) void recheckLibrary();
 	}
 }
 
@@ -368,6 +349,28 @@ export function stopAll() {
 		stopped.add(current.id);
 		currentProc.kill('SIGTERM');
 	}
+}
+
+/**
+ * Forget all earlier results and check every video again. Used when the cast
+ * target changes, because castStatus only holds for the target it was set for.
+ */
+export async function recheckLibrary() {
+	if (running) {
+		// Let the current video stop first, or it would record a result for the
+		// old target. loop() calls this again once it is done.
+		recheckPending = true;
+		stopAll();
+		return;
+	}
+	recheckPending = false;
+	const db = await getDb();
+	for (const v of db.data.videos) {
+		delete v.castStatus;
+		delete v.castError;
+	}
+	await db.write();
+	await scanLibrary();
 }
 
 /** Reset failed videos so they are tried again. */
