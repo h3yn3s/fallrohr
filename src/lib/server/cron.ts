@@ -291,9 +291,11 @@ export function startCron() {
 	setTimeout(() => {
 		nextRunAt = firstInterval;
 		void checkFeeds('cron');
-	}, 10000);
+	}, 10000).unref();
 	timer = setInterval(() => {
 		nextRunAt = new Date(Date.now() + INTERVAL_MS).toISOString();
 		void checkFeeds('cron');
 	}, INTERVAL_MS);
+	// Don't keep the process alive after the server has shut down
+	timer.unref();
 }
