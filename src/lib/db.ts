@@ -20,6 +20,10 @@ export interface VideoMeta {
 	local: boolean;
 	seen: boolean;
 	channelId: string;
+	// Chromecast compatibility: 'ok' = file is castable (checked or converted),
+	// 'failed' = conversion failed (see castError). Unset = not checked yet.
+	castStatus?: 'ok' | 'failed';
+	castError?: string;
 }
 
 export interface Subscription {
@@ -45,8 +49,8 @@ export interface Settings {
 	keepWatched: number;
 	maxResolution: number;
 	defaultView: 'grid' | 'list';
-	audioExtraction: boolean;
-	audioBitrate: number;
+	castConversion: boolean;
+	conversionThreads: number;
 }
 
 export interface ChannelResult {
@@ -98,8 +102,8 @@ export async function getDb() {
 				keepWatched: 3,
 				maxResolution: 1080,
 				defaultView: 'grid' as const,
-				audioExtraction: true,
-				audioBitrate: 192
+				castConversion: true,
+				conversionThreads: 2
 			},
 			cronLog: [],
 			cronLogAggregated: []
@@ -111,13 +115,18 @@ export async function getDb() {
 			keepWatched: 3,
 			maxResolution: 1080,
 			defaultView: 'grid',
-			audioExtraction: true,
-			audioBitrate: 192
+			castConversion: true,
+			conversionThreads: 2
 		};
 		dbInstance.data.settings.maxResolution ??= 1080;
 		dbInstance.data.settings.defaultView ??= 'grid';
-		dbInstance.data.settings.audioExtraction ??= true;
-		dbInstance.data.settings.audioBitrate ??= 192;
+		dbInstance.data.settings.castConversion ??= true;
+		dbInstance.data.settings.conversionThreads ??= 2;
+		// Audio-only (m4a) extraction was removed
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		const legacy = dbInstance.data.settings as any;
+		delete legacy.audioExtraction;
+		delete legacy.audioBitrate;
 		dbInstance.data.cronLog ??= [];
 		dbInstance.data.cronLogAggregated ??= [];
 		for (const v of dbInstance.data.videos) {

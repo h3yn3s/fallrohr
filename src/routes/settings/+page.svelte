@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
+	import { onMount } from 'svelte';
 
 	let { data } = $props();
 
@@ -35,7 +36,39 @@
 	let updating = $state(false);
 	let updateOutput = $state('');
 
-	const bitrateOptions = [96, 128, 192, 256];
+	const threadOptions = [1, 2, 4];
+
+	type ConversionStatus = {
+		enabled: boolean;
+		current: { id: string; title: string; mode: string; progress: number } | null;
+		queued: number;
+		failed: number;
+	};
+	let liveConversion: ConversionStatus | null = $state(null);
+	let retrying = $state(false);
+
+	// Poll conversion progress while the settings page is open
+	onMount(() => {
+		const pollTimer = setInterval(async () => {
+			try {
+				const res = await fetch('/api/convert');
+				if (res.ok) liveConversion = await res.json();
+			} catch {
+				// ignore
+			}
+		}, 5000);
+		return () => clearInterval(pollTimer);
+	});
+
+	async function retryFailedConversions() {
+		retrying = true;
+		try {
+			await fetch('/api/convert', { method: 'POST' });
+			await invalidateAll();
+		} finally {
+			retrying = false;
+		}
+	}
 
 	async function updateYtdlp(channel: 'stable' | 'nightly') {
 		updating = true;
@@ -78,7 +111,8 @@
 				{/each}
 			</div>
 		</div>
-	{:then { appVersion, settings, stats, ytdlpVersion }}
+	{:then { appVersion, settings, stats, ytdlpVersion, conversion, failedConversions }}
+		{@const conv = liveConversion ?? conversion}
 		<h2 class="text-lg font-bold">Statistics</h2>
 		<div class="stats w-full stats-horizontal shadow">
 			<div class="stat">
@@ -109,11 +143,9 @@
 				<div class="stat-desc">unwatched content on disk</div>
 			</div>
 			<div class="stat">
-				<div class="stat-title">Audio tracks</div>
-				<div class="stat-value text-lg">{stats.audioCount}</div>
-				<div class="stat-desc">
-					{stats.audioSizeGB < 0.01 ? '<0.01' : stats.audioSizeGB.toFixed(2)} GB .m4a
-				</div>
+				<div class="stat-title">Cast-ready</div>
+				<div class="stat-value text-lg">{stats.castReady} / {stats.downloaded}</div>
+				<div class="stat-desc">Chromecast-compatible files</div>
 			</div>
 		</div>
 
@@ -166,39 +198,82 @@
 
 		<section class="flex flex-col gap-4">
 			<div>
-				<h3 class="font-semibold">Audio extraction</h3>
+				<h3 class="font-semibold">Chromecast compatibility</h3>
 				<p class="text-sm text-base-content/60">
-					Generate an audio-only .m4a alongside each downloaded .mp4. Stream-copies when the source
-					is already AAC; otherwise re-encodes at the selected bitrate.
+					Makes every downloaded video castable: H.264 + AAC in MP4, at most 1080p. New downloads
+					prefer H.264 streams and are capped at 1080p, so usually nothing needs converting.
+					Anything else (AV1, VP9, HEVC, Opus audio, uploads) is re-encoded in the background, one
+					video at a time at the lowest CPU priority. This can take a long time on small machines;
+					videos stay playable meanwhile.
 				</p>
 			</div>
 			<label class="flex cursor-pointer items-center justify-between">
-				<div>
-					<span class="text-sm">Extract audio on download</span>
-					<p class="text-xs text-base-content/50">Enables the "Audio only" playback mode.</p>
-				</div>
+				<span class="text-sm">Convert videos for Chromecast</span>
 				<input
 					type="checkbox"
 					class="toggle toggle-primary toggle-sm"
-					checked={settings.audioExtraction}
-					onchange={() => updateSetting('audioExtraction', !settings.audioExtraction)}
+					checked={settings.castConversion}
+					onchange={() => updateSetting('castConversion', !settings.castConversion)}
 				/>
 			</label>
 			<div>
-				<p class="mb-2 text-sm">Re-encode bitrate (non-AAC sources)</p>
+				<p class="mb-2 text-sm">CPU threads for re-encoding</p>
 				<div class="flex flex-wrap gap-2">
-					{#each bitrateOptions as kbps}
+					{#each threadOptions as n}
 						<button
 							class="btn btn-sm"
-							class:btn-primary={settings.audioBitrate === kbps}
-							class:btn-ghost={settings.audioBitrate !== kbps}
-							onclick={() => updateSetting('audioBitrate', kbps)}
+							class:btn-primary={settings.conversionThreads === n}
+							class:btn-ghost={settings.conversionThreads !== n}
+							onclick={() => updateSetting('conversionThreads', n)}
 						>
-							{kbps} kbps
+							{n}
 						</button>
 					{/each}
 				</div>
+				<p class="mt-1 text-xs text-base-content/50">Applies from the next video.</p>
 			</div>
+			{#if conv.enabled}
+				<div class="flex flex-col gap-2 rounded-box bg-base-200 p-3 text-sm">
+					{#if conv.current}
+						<div class="flex items-center justify-between gap-2">
+							<span class="truncate">
+								{conv.current.mode === 'audio' ? 'Fixing audio' : 'Re-encoding'}:
+								{conv.current.title}
+							</span>
+							<span class="shrink-0 text-base-content/60">{conv.current.progress}%</span>
+						</div>
+						<progress
+							class="progress w-full progress-primary"
+							value={conv.current.progress}
+							max="100"
+						></progress>
+					{:else}
+						<span class="text-base-content/60">No conversion running.</span>
+					{/if}
+					{#if conv.queued > 0}
+						<span class="text-base-content/60">{conv.queued} waiting</span>
+					{/if}
+				</div>
+			{/if}
+			{#if failedConversions.length > 0}
+				<div class="flex flex-col gap-2">
+					<div class="flex items-center justify-between">
+						<span class="text-sm text-error">{failedConversions.length} failed</span>
+						<button
+							class="btn btn-ghost btn-xs"
+							disabled={retrying}
+							onclick={retryFailedConversions}
+						>
+							Retry
+						</button>
+					</div>
+					<ul class="max-h-32 overflow-auto text-xs text-base-content/60">
+						{#each failedConversions as f}
+							<li class="truncate" title={f.error}>{f.title}</li>
+						{/each}
+					</ul>
+				</div>
+			{/if}
 		</section>
 
 		<section class="flex flex-col gap-4">

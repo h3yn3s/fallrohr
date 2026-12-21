@@ -1,18 +1,36 @@
-import { unlinkSync } from 'fs';
+import { readdirSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
+import { cancelConversion } from '$lib/server/convert';
 
-function removeVideoFile(video: VideoMeta) {
-	// Only remove the .mp4 and .m4a, keep the .jpg thumbnail and db entry
+/** Remove a video's local media file. Keeps the .jpg thumbnail and db entry. */
+export function removeVideoFiles(id: string) {
+	cancelConversion(id);
 	try {
-		unlinkSync(join(DOWNLOAD_DIR, `${video.id}.mp4`));
+		unlinkSync(join(DOWNLOAD_DIR, `${id}.mp4`));
 	} catch {
 		// file may not exist
 	}
+}
+
+function removeVideoFile(video: VideoMeta) {
+	removeVideoFiles(video.id);
+}
+
+/** One-time cleanup: audio-only .m4a files are no longer produced or served. */
+export function removeLegacyAudioFiles() {
 	try {
-		unlinkSync(join(DOWNLOAD_DIR, `${video.id}.m4a`));
+		for (const f of readdirSync(DOWNLOAD_DIR)) {
+			if (f.endsWith('.m4a')) {
+				try {
+					unlinkSync(join(DOWNLOAD_DIR, f));
+				} catch {
+					// ignore
+				}
+			}
+		}
 	} catch {
-		// file may not exist
+		// dir may not exist
 	}
 }
 

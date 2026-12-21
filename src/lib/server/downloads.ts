@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync, unlinkSync, readdirSync, existsSync } from 'f
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { runCleanup } from '$lib/server/cleanup';
-import { generateThumbnail, probeResolution, extractAudio } from '$lib/server/media';
+import { generateThumbnail, probeResolution } from '$lib/server/media';
+import { enqueueConversion, cancelConversion } from '$lib/server/convert';
 
 type Listener = (event: string, data: string) => void;
 
@@ -497,6 +498,8 @@ function runSingleVideo(job: DownloadJob) {
 		if (job.metaOverrides?.uploadDate)
 			info.upload_date = job.metaOverrides.uploadDate.replace(/-/g, '');
 		job.videoId = videoId;
+		// A re-download replaces the file, so drop any conversion of the old one
+		cancelConversion(videoId);
 		job.title = info.title as string;
 		job.status = 'downloading';
 		jobUpdate(job);
@@ -519,10 +522,18 @@ function runSingleVideo(job: DownloadJob) {
 		// Download video
 		const outPath = join(DOWNLOAD_DIR, `${videoId}.mp4`);
 		const db = await getDb();
-		const maxRes = db.data.settings.maxResolution || 1080;
+		const castMode = db.data.settings.castConversion !== false;
+		// Chromecast tops out at 1080p H.264, so in cast mode don't fetch more
+		// than we'd keep, and prefer H.264/AAC streams so most downloads need no
+		// re-encode at all (YouTube offers H.264 up to 1080p).
+		const maxRes = Math.min(
+			db.data.settings.maxResolution || 1080,
+			castMode ? 1080 : Number.MAX_SAFE_INTEGER
+		);
 		const dlArgs = [
 			'-f',
 			`bestvideo[height<=${maxRes}]+bestaudio/best[height<=${maxRes}]/best`,
+			...(castMode ? ['-S', `res:${maxRes},vcodec:h264,acodec:aac`] : []),
 			'--merge-output-format',
 			'mp4',
 			'--newline',
@@ -582,18 +593,6 @@ function runSingleVideo(job: DownloadJob) {
 						}
 					}
 
-					// Extract audio-only m4a alongside the mp4 (if enabled)
-					if (db.data.settings.audioExtraction !== false) {
-						const audioPath = join(DOWNLOAD_DIR, `${videoId}.m4a`);
-						const bitrate = db.data.settings.audioBitrate || 192;
-						try {
-							await extractAudio(outPath, audioPath, bitrate);
-							jobLog(job, 'Audio track extracted (m4a).');
-						} catch {
-							jobLog(job, 'Warning: failed to extract audio');
-						}
-					}
-
 					const existing = db.data.videos.find((v) => v.id === videoId);
 					const actualRes = await probeResolution(outPath);
 
@@ -620,6 +619,7 @@ function runSingleVideo(job: DownloadJob) {
 					db.data.videos.push(meta);
 					await db.write();
 					await runCleanup();
+					if (castMode && meta.local) enqueueConversion(videoId);
 				} else {
 					job.status = 'error';
 					console.error(`[cmd] job#${job.id} download FAILED url=${job.videoUrl}`);
