@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
+	import ConvertMenuItem from '$lib/components/ConvertMenuItem.svelte';
 
 	interface Props {
 		videoId: string;
@@ -91,7 +92,7 @@
 		await fetch('/api/progress', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id: videoId, time: 0 })
+			body: JSON.stringify({ id: videoId, markUnwatched: true })
 		});
 		await invalidateAll();
 	}
@@ -182,7 +183,7 @@
 		</summary>
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<ul
-			class="dropdown-content menu z-30 w-44 rounded-box border bg-base-100 p-1 shadow-lg"
+			class="dropdown-content menu z-30 w-56 rounded-box border bg-base-100 p-1 shadow-lg"
 			onclick={(e) => e.stopPropagation()}
 			onkeydown={(e) => e.stopPropagation()}
 		>
@@ -211,6 +212,9 @@
 						Download mp4
 					</a>
 				</li>
+				{#if menuOpen}
+					<ConvertMenuItem {videoId} />
+				{/if}
 				<li>
 					<button class="text-error" onclick={deleteLocal}>Delete local file</button>
 				</li>

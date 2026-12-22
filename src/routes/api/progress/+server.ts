@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
-import { getDb } from '$lib/db';
+import { getDb, isWatched } from '$lib/db';
+import { dropWatched, enqueueConversion } from '$lib/server/convert';
 
 export async function POST({ request }) {
 	const body = await request.json();
@@ -36,15 +37,20 @@ export async function POST({ request }) {
 
 	if (body.markWatched) {
 		video.watch_progress = video.duration || 1;
+	} else if (body.markUnwatched) {
+		video.watch_progress = 0;
 	} else if (body.time != null) {
 		video.watch_progress = body.time;
 	} else {
-		return json({ error: 'Missing time or markWatched' }, { status: 400 });
+		return json({ error: 'Missing time, markWatched or markUnwatched' }, { status: 400 });
 	}
 
 	video.last_watched_at = new Date().toISOString();
 	video.seen = true;
 
 	await db.write();
+	if (isWatched(video)) await dropWatched(id);
+	// Not when playback restarts a watched video: the file would be swapped while it plays
+	else if (body.markUnwatched && video.local) enqueueConversion(id);
 	return json({ ok: true });
 }

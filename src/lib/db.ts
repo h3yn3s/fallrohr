@@ -27,6 +27,13 @@ export interface VideoMeta {
 	// checked yet.
 	castStatus?: 'ok' | 'failed' | 'skipped';
 	castError?: string;
+	// The user asked to convert this video. It is converted even if it is watched
+	// or automatic conversion is off. Cleared once castStatus is set.
+	castRequested?: boolean;
+}
+
+export function isWatched(v: VideoMeta): boolean {
+	return v.duration > 0 && (v.watch_progress / v.duration) * 100 > 95;
 }
 
 export interface Subscription {

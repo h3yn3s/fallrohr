@@ -93,6 +93,14 @@ export interface ConversionStatus {
 	queuedBytes: number;
 	failed: number;
 	skipped: number;
+	/** Unchecked videos that automatic conversion leaves out because they are watched */
+	watched: number;
+}
+
+/** What the menu of a single video shows. 'idle' = the user can ask for a conversion */
+export interface VideoConversion {
+	state: 'idle' | 'checking' | 'waiting' | 'converting' | 'ok' | 'failed';
+	progress?: number;
 }
 
 export interface ConversionVideo {

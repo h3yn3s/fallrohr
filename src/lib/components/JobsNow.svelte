@@ -123,7 +123,7 @@
 	<section class="flex flex-col gap-3 rounded-box bg-base-200 p-4">
 		<div class="flex items-center justify-between gap-2">
 			<h4 class="font-semibold">Chromecast conversion</h4>
-			{#if conv.enabled && (conv.current || waitingCount > 0 || conv.paused)}
+			{#if conv.current || waitingCount > 0 || conv.paused}
 				<button class="btn btn-sm" onclick={() => act(conv.paused ? 'resume' : 'pause')}>
 					{conv.paused ? 'Resume' : 'Pause'}
 				</button>
@@ -131,8 +131,12 @@
 		</div>
 
 		{#if !conv.enabled}
-			<p class="text-sm text-base-content/60">Switched off in the settings.</p>
-		{:else}
+			<p class="text-sm text-base-content/60">
+				Automatic conversion is switched off in the settings. You can still convert a single video
+				from its menu.
+			</p>
+		{/if}
+		{#if conv.enabled || conv.current || conv.checking > 0 || waitingCount > 0}
 			{#if conv.current}
 				<div class="flex flex-col gap-1">
 					<div class="flex items-center gap-2">
@@ -195,14 +199,20 @@
 				])}
 			{/if}
 		{/if}
+		{#if conv.enabled && conv.watched > 0}
+			<p class="text-xs text-base-content/60">
+				{conv.watched} watched {conv.watched === 1 ? 'video is' : 'videos are'} left out. You can still
+				convert one from its menu.
+			</p>
+		{/if}
 		{#if conv.failed > 0}
 			{@render videoList(`${conv.failed} failed`, lists.failed, [
-				['Retry', 'retry'],
+				['Retry', 'convert'],
 				['Skip', 'skip']
 			])}
 		{/if}
 		{#if conv.skipped > 0}
-			{@render videoList(`${conv.skipped} skipped`, lists.skipped, [['Convert', 'retry']])}
+			{@render videoList(`${conv.skipped} skipped`, lists.skipped, [['Convert', 'convert']])}
 		{/if}
 	</section>
 {/if}

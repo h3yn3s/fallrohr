@@ -1,6 +1,6 @@
 import { readdirSync, statSync, unlinkSync } from 'fs';
 import { join } from 'path';
-import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
+import { getDb, isWatched, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { cancelConversion } from '$lib/server/convert';
 import { recordActivity } from '$lib/server/activity';
 import { formatBytes } from '$lib/format';
@@ -86,11 +86,11 @@ export async function runCleanup(trigger: string) {
 
 	for (const [channel, videos] of Object.entries(byChannel)) {
 		const watched = videos
-			.filter((v) => v.duration > 0 && (v.watch_progress / v.duration) * 100 > 95)
+			.filter(isWatched)
 			.sort((a, b) => new Date(b.downloaded_at).getTime() - new Date(a.downloaded_at).getTime());
 
 		const unwatched = videos
-			.filter((v) => !v.duration || (v.watch_progress / v.duration) * 100 <= 95)
+			.filter((v) => !isWatched(v))
 			.sort((a, b) => new Date(b.downloaded_at).getTime() - new Date(a.downloaded_at).getTime());
 
 		// Soft-delete oldest watched beyond keepWatched
