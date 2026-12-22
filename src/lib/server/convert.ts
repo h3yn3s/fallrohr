@@ -15,12 +15,21 @@
 //   ffmpeg succeeded and the source is unchanged, so an interrupted run never
 //   damages the original. On restart, leftover temp files are removed and the
 //   video is picked up again (its castStatus was never set to 'ok').
+// - Automatic conversion leaves watched videos alone. A video the user asks for
+//   (castRequested) is always converted, ahead of the automatic ones.
 
 import { spawn, execFile, type ChildProcess } from 'child_process';
 import { existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
 import { setPriority } from 'os';
 import { join } from 'path';
-import { getDb, DOWNLOAD_DIR, type CastTarget } from '$lib/db';
+import {
+	getDb,
+	isWatched,
+	DOWNLOAD_DIR,
+	type CastTarget,
+	type Settings,
+	type VideoMeta
+} from '$lib/db';
 import {
 	audioIssues,
 	isAudioCastable,
@@ -36,7 +45,8 @@ import type {
 	ConversionPlan,
 	ConversionStatus,
 	ConversionVideo,
-	CurrentConversion
+	CurrentConversion,
+	VideoConversion
 } from '$lib/job-types';
 
 const TMP_SUFFIX = '.cast.tmp.mp4';
@@ -231,25 +241,33 @@ function runFfmpeg(args: string[], onProgress: (outSec: number) => void) {
 	});
 }
 
+/** Whether this video should be converted, if its format turns out to need it. */
+function isWanted(video: VideoMeta, settings: Settings): boolean {
+	if (!video.local || video.castStatus) return false;
+	return video.castRequested || (settings.castConversion !== false && !isWatched(video));
+}
+
 /**
  * Probe a video and settle it right away if there is nothing to convert.
- * Returns null when it is settled or gone.
+ * Returns null when it is settled, gone or not wanted.
  */
 async function checkVideo(
 	id: string
 ): Promise<{ info: StreamInfo; plan: 'audio' | 'full' } | null> {
 	const db = await getDb();
+	const findWanted = () => db.data.videos.find((v) => v.id === id && isWanted(v, db.data.settings));
 	const src = join(DOWNLOAD_DIR, `${id}.mp4`);
-	if (!existsSync(src)) return null;
+	if (!findWanted() || !existsSync(src)) return null;
 	const info = await probeStreams(src);
 
-	// Look it up after probing: it may have been removed or skipped meanwhile
-	const video = db.data.videos.find((v) => v.id === id);
-	if (!video?.local || video.castStatus) return null;
+	// Look it up again: it may have been removed, skipped or watched meanwhile
+	const video = findWanted();
+	if (!video) return null;
 
 	if (!info) {
 		video.castStatus = 'failed';
 		video.castError = 'ffprobe could not read the file';
+		delete video.castRequested;
 		await db.write();
 		recordActivity({
 			type: 'conversion',
@@ -264,6 +282,7 @@ async function checkVideo(
 	const plan = planConversion(info, db.data.settings.castTarget);
 	if (plan === 'none') {
 		video.castStatus = 'ok';
+		delete video.castRequested;
 		await db.write();
 		recordActivity({
 			type: 'conversion',
@@ -279,21 +298,27 @@ async function checkVideo(
 	return { info, plan };
 }
 
+/** Add a checked video to the queue: requested ones first, then quick audio fixes. */
+async function addToQueue(id: string) {
+	const db = await getDb();
+	const requested = new Set(db.data.videos.filter((v) => v.castRequested).map((v) => v.id));
+	const rank = (q: string) =>
+		(requested.has(q) ? 0 : 2) + (waiting.get(q)?.plan === 'audio' ? 0 : 1);
+	queue = queue.filter((q) => q !== id);
+	const at = queue.findIndex((q) => rank(q) > rank(id));
+	queue.splice(at < 0 ? queue.length : at, 0, id);
+}
+
 /**
  * Check all unchecked videos before converting, which takes seconds instead of
- * hours, so the queue only holds videos that really need work. Quick audio
- * fixes go ahead of full re-encodes.
+ * hours, so the queue only holds videos that really need work.
  */
 async function checkLoop() {
 	if (checking) return;
 	checking = true;
 	try {
-		while (toCheck.length > 0 && !recheckPending) {
+		while (toCheck.length > 0 && !recheckPending && !shuttingDown) {
 			const db = await getDb();
-			if (db.data.settings.castConversion === false) {
-				toCheck = [];
-				break;
-			}
 			const id = toCheck[0];
 			try {
 				const checked = await checkVideo(id);
@@ -304,9 +329,7 @@ async function checkLoop() {
 						reason: explainPlan(checked.info, db.data.settings.castTarget),
 						size: statSync(join(DOWNLOAD_DIR, `${id}.mp4`)).size
 					});
-					const firstFull = queue.findIndex((q) => waiting.get(q)?.plan === 'full');
-					if (checked.plan === 'audio' && firstFull >= 0) queue.splice(firstFull, 0, id);
-					else queue.push(id);
+					await addToQueue(id);
 				}
 			} catch (e) {
 				console.error(`[convert] ${id} check failed:`, e);
@@ -324,7 +347,7 @@ async function checkLoop() {
 async function convertOne(id: string) {
 	const db = await getDb();
 	const video = db.data.videos.find((v) => v.id === id);
-	if (!video || !video.local || video.castStatus) return;
+	if (!video || !isWanted(video, db.data.settings)) return;
 
 	const src = join(DOWNLOAD_DIR, `${id}.mp4`);
 	const tmp = join(DOWNLOAD_DIR, `${id}${TMP_SUFFIX}`);
@@ -332,9 +355,8 @@ async function convertOne(id: string) {
 
 	stopped.delete(id);
 	const checked = await checkVideo(id);
-	if (!checked || recheckPending) return;
-	// Switched off or paused while checking
-	if (db.data.settings.castConversion === false) return;
+	if (!checked || recheckPending || shuttingDown) return;
+	// Paused while checking
 	if (db.data.settings.conversionPaused) {
 		queue.unshift(id);
 		return;
@@ -403,6 +425,7 @@ async function convertOne(id: string) {
 		const fresh = db.data.videos.find((v) => v.id === id);
 		if (fresh) {
 			fresh.castStatus = 'failed';
+			delete fresh.castRequested;
 			fresh.castError = msg.slice(0, 500);
 			await db.write();
 		}
@@ -434,6 +457,7 @@ async function convertOne(id: string) {
 	renameSync(tmp, src);
 	fresh.castStatus = 'ok';
 	delete fresh.castError;
+	delete fresh.castRequested;
 	const out = await probeStreams(src);
 	if (plan === 'full' && out?.video) {
 		fresh.resolution = `${out.video.width}x${out.video.height}`;
@@ -460,12 +484,8 @@ async function loop() {
 	if (running) return;
 	running = true;
 	try {
-		while (queue.length > 0 && !recheckPending) {
+		while (queue.length > 0 && !recheckPending && !shuttingDown) {
 			const db = await getDb();
-			if (db.data.settings.castConversion === false) {
-				queue = [];
-				break;
-			}
 			if (db.data.settings.conversionPaused) break;
 			const id = queue.shift()!;
 			try {
@@ -489,12 +509,11 @@ export function enqueueConversion(id: string) {
 	void checkLoop();
 }
 
-/** Queue every local video that has not been checked yet, newest first. */
+/** Queue every video that should be converted and has not been checked yet, newest first. */
 export async function scanLibrary() {
 	const db = await getDb();
-	if (db.data.settings.castConversion === false) return;
 	const pending = db.data.videos
-		.filter((v) => v.local && !v.castStatus)
+		.filter((v) => isWanted(v, db.data.settings))
 		.sort((a, b) => (b.downloaded_at || '').localeCompare(a.downloaded_at || ''));
 	for (const v of pending) {
 		if (current?.id !== v.id && !queue.includes(v.id) && !toCheck.includes(v.id)) {
@@ -547,6 +566,7 @@ export async function skipConversion(id: string) {
 	const video = db.data.videos.find((v) => v.id === id);
 	if (!video || video.castStatus) return;
 	video.castStatus = 'skipped';
+	delete video.castRequested;
 	const wasRunning = current?.id === id;
 	cancelConversion(id, 'Skipped by you. The original file is untouched.');
 	if (!wasRunning) {
@@ -569,22 +589,57 @@ export function convertNext(id: string) {
 	void emitStatus();
 }
 
-/** Try a failed or skipped video again. */
-export async function retryConversion(id: string) {
+/**
+ * Convert this video because the user asked for it, ahead of the automatic ones.
+ * Also works for watched, skipped and failed videos.
+ */
+export async function requestConversion(id: string) {
 	const db = await getDb();
 	const video = db.data.videos.find((v) => v.id === id);
 	if (!video?.local || video.castStatus === 'ok') return;
 	delete video.castStatus;
 	delete video.castError;
+	video.castRequested = true;
 	await db.write();
-	enqueueConversion(id);
+	if (queue.includes(id)) await addToQueue(id);
+	else enqueueConversion(id);
+	void emitStatus();
 }
 
-/** Stop everything (used when the feature is switched off). */
-export function stopAll() {
-	toCheck = [];
-	queue = [];
-	killCurrent('Conversion was switched off in the settings.');
+export async function getVideoConversion(id: string): Promise<VideoConversion> {
+	const db = await getDb();
+	const video = db.data.videos.find((v) => v.id === id);
+	if (current?.id === id) return { state: 'converting', progress: current.progress };
+	if (video?.castStatus === 'ok' || video?.castStatus === 'failed') {
+		return { state: video.castStatus };
+	}
+	// Waiting automatically still counts as idle, asking for it moves it ahead
+	if (!video?.castRequested) return { state: 'idle' };
+	return { state: toCheck.includes(id) ? 'checking' : 'waiting' };
+}
+
+/** Drop the automatic work, requested videos go on (used when the feature is switched off). */
+export async function stopAutomatic() {
+	const db = await getDb();
+	const requested = new Set(db.data.videos.filter((v) => v.castRequested).map((v) => v.id));
+	toCheck = toCheck.filter((id) => requested.has(id));
+	queue = queue.filter((id) => requested.has(id));
+	if (current && !requested.has(current.id)) {
+		killCurrent('Automatic conversion was switched off in the settings.');
+	}
+	void emitStatus();
+}
+
+/**
+ * Take a video that was just watched out of the queue. A conversion that is
+ * already running finishes, so its work isn't thrown away.
+ */
+export async function dropWatched(id: string) {
+	const db = await getDb();
+	const video = db.data.videos.find((v) => v.id === id);
+	if (!video || isWanted(video, db.data.settings)) return;
+	toCheck = toCheck.filter((q) => q !== id);
+	queue = queue.filter((q) => q !== id);
 	void emitStatus();
 }
 
@@ -620,9 +675,10 @@ export async function retryFailed() {
 	const db = await getDb();
 	let n = 0;
 	for (const v of db.data.videos) {
-		if (v.castStatus === 'failed') {
+		if (v.local && v.castStatus === 'failed') {
 			delete v.castStatus;
 			delete v.castError;
+			v.castRequested = true;
 			n++;
 		}
 	}
@@ -647,7 +703,8 @@ export async function getConversionStatus(): Promise<ConversionStatus> {
 		queuedFullDurationSec: local.reduce((sum, v) => sum + (isFull(v.id) ? v.duration : 0), 0),
 		queuedBytes: queue.reduce((sum, id) => sum + (waiting.get(id)?.size ?? 0), 0),
 		failed: local.filter((v) => v.castStatus === 'failed').length,
-		skipped: local.filter((v) => v.castStatus === 'skipped').length
+		skipped: local.filter((v) => v.castStatus === 'skipped').length,
+		watched: local.filter((v) => !v.castStatus && !v.castRequested && isWatched(v)).length
 	};
 }
 
@@ -707,7 +764,9 @@ export function initConversion() {
 	// The temp file is cleaned up on next start.
 	const shutdown = () => {
 		shuttingDown = true;
-		stopAll();
+		toCheck = [];
+		queue = [];
+		killCurrent('Fallrohr was stopped.');
 	};
 	process.once('sveltekit:shutdown', shutdown);
 	process.once('exit', shutdown);

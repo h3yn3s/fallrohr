@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { getDb } from '$lib/db';
 import { isCastTarget } from '$lib/server/cast-targets';
-import { recheckLibrary, scanLibrary, stopAll } from '$lib/server/convert';
+import { recheckLibrary, scanLibrary, stopAutomatic } from '$lib/server/convert';
 
 export async function GET() {
 	const db = await getDb();
@@ -44,7 +44,7 @@ export async function PATCH({ request }) {
 	if (targetChanged) {
 		await recheckLibrary('The Chromecast model was changed, all videos are checked again.');
 	} else if (body.castConversion === true) await scanLibrary();
-	if (body.castConversion === false) stopAll();
+	if (body.castConversion === false) await stopAutomatic();
 
 	return json(db.data.settings);
 }

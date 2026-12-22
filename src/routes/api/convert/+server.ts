@@ -3,13 +3,16 @@ import {
 	convertNext,
 	getConversionLists,
 	getConversionStatus,
-	retryConversion,
+	getVideoConversion,
+	requestConversion,
 	retryFailed,
 	setPaused,
 	skipConversion
 } from '$lib/server/convert';
 
-export async function GET() {
+export async function GET({ url }) {
+	const id = url.searchParams.get('id');
+	if (id) return json(await getVideoConversion(id));
 	return json({ status: await getConversionStatus(), ...(await getConversionLists()) });
 }
 
@@ -20,8 +23,8 @@ export async function POST({ request }) {
 		await setPaused(action === 'pause');
 	} else if (action === 'retry-failed') {
 		await retryFailed();
-	} else if (typeof id === 'string' && action === 'retry') {
-		await retryConversion(id);
+	} else if (typeof id === 'string' && action === 'convert') {
+		await requestConversion(id);
 	} else if (typeof id === 'string' && action === 'skip') {
 		await skipConversion(id);
 	} else if (typeof id === 'string' && action === 'next') {

@@ -193,15 +193,16 @@
 			<div>
 				<h3 class="font-semibold">Chromecast compatibility</h3>
 				<p class="text-sm text-base-content/60">
-					Makes every downloaded video play on your Chromecast. New downloads prefer formats it
-					plays directly, so usually nothing needs converting. Other videos are re-encoded in the
+					Makes downloaded videos play on your Chromecast. New downloads prefer formats it plays
+					directly, so usually nothing needs converting. Other videos are re-encoded in the
 					background, one at a time at the lowest CPU priority, and replace the original. Opus audio
 					is converted to AAC without touching the picture. Re-encoding can take a long time on
-					small machines; videos stay playable meanwhile.
+					small machines; videos stay playable meanwhile. Videos you have watched are left as they
+					are. To convert a single video anyway, even with this switched off, use its menu.
 				</p>
 			</div>
 			<label class="flex cursor-pointer items-center justify-between">
-				<span class="text-sm">Convert videos for Chromecast</span>
+				<span class="text-sm">Convert unwatched videos automatically</span>
 				<input
 					type="checkbox"
 					class="toggle toggle-primary toggle-sm"

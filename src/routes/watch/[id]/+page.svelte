@@ -53,7 +53,7 @@
 		await fetch('/api/progress', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id: video.id, time: 0 })
+			body: JSON.stringify({ id: video.id, markUnwatched: true })
 		});
 		watchProgress = 0;
 		await invalidateAll();
