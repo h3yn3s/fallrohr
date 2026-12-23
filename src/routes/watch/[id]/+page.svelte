@@ -14,6 +14,37 @@
 
 	const playerSrc = `/api/media/${video.id}.mp4`;
 
+	// Absolute link another app can stream from, signed when login is on
+	const streamPath = $derived(
+		data.streamToken ? `${playerSrc}?t=${encodeURIComponent(data.streamToken)}` : playerSrc
+	);
+	const streamUrl = $derived(`${location.origin}${streamPath}`);
+	// Android shows its app picker for video/mp4 (ES Explorer, VLC, ...).
+	// Without a matching app, the browser falls back to playing the link itself.
+	const isAndroid = /Android/i.test(navigator.userAgent);
+	const openWithUrl = $derived(
+		`intent://${location.host}${streamPath}#Intent;scheme=${location.protocol.slice(0, -1)};action=android.intent.action.VIEW;type=video/mp4;S.browser_fallback_url=${encodeURIComponent(streamUrl)};end`
+	);
+	let linkCopied = $state(false);
+
+	async function copyStreamLink() {
+		try {
+			// Only available on HTTPS or localhost
+			await navigator.clipboard.writeText(streamUrl);
+		} catch {
+			const field = document.createElement('textarea');
+			field.value = streamUrl;
+			field.style.position = 'fixed';
+			field.style.opacity = '0';
+			document.body.appendChild(field);
+			field.select();
+			document.execCommand('copy');
+			field.remove();
+		}
+		linkCopied = true;
+		setTimeout(() => (linkCopied = false), 2000);
+	}
+
 	let skipSponsors = $state(true);
 	let sponsorSegments: [number, number][] = $state([]);
 	let segmentsStatus: 'idle' | 'loading' | 'loaded' | 'none' | 'error' = $state('idle');
@@ -175,6 +206,16 @@
 					<a href="/api/media/{video.id}.mp4?download={encodeURIComponent(downloadFilename)}">
 						Download mp4
 					</a>
+				</li>
+				{#if isAndroid}
+					<li>
+						<a href={openWithUrl} onclick={saveProgress}>Open with…</a>
+					</li>
+				{/if}
+				<li>
+					<button onclick={copyStreamLink}>
+						{linkCopied ? 'Link copied' : 'Copy stream link'}
+					</button>
 				</li>
 				<li class="mt-1 border-t border-base-300 pt-1">
 					<button class="text-error" onclick={deleteLocal}>Delete local file</button>
