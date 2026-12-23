@@ -3,7 +3,7 @@ import { initActivity } from '$lib/server/activity';
 import { startCron } from '$lib/server/cron';
 import { initConversion } from '$lib/server/convert';
 import { removeLegacyAudioFiles } from '$lib/server/cleanup';
-import { authEnabled, validateSession } from '$lib/server/auth';
+import { authEnabled, validateSession, verifyMediaToken } from '$lib/server/auth';
 import { initYoutube } from '$lib/server/youtube';
 import { redirect, json, type Handle, type ServerInit } from '@sveltejs/kit';
 
@@ -40,6 +40,17 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.authenticated = validateSession(token);
 
 	if (event.locals.authenticated || isPublic(event.url.pathname)) {
+		return resolve(event);
+	}
+
+	// A signed link opens one media file for apps that don't have the cookie
+	const mediaToken = event.url.searchParams.get('t');
+	if (
+		mediaToken &&
+		(event.request.method === 'GET' || event.request.method === 'HEAD') &&
+		event.url.pathname.startsWith('/api/media/') &&
+		verifyMediaToken(event.url.pathname, mediaToken)
+	) {
 		return resolve(event);
 	}
 

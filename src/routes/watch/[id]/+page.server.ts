@@ -1,5 +1,6 @@
 import { getDb } from '$lib/db';
 import { error } from '@sveltejs/kit';
+import { authEnabled, signMediaPath } from '$lib/server/auth';
 
 // Vidstack custom elements upgrade themselves on connectedCallback, which
 // collides with Svelte hydration after a full page reload. Skipping SSR for
@@ -14,5 +15,7 @@ export async function load({ params }) {
 		video.seen = true;
 		await db.write();
 	}
-	return { video };
+	// Apps opened via "Open with…" don't share the browser's login cookie
+	const streamToken = authEnabled ? signMediaPath(`/api/media/${video.id}.mp4`) : null;
+	return { video, streamToken };
 }
