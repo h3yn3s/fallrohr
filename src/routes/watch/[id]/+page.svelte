@@ -3,6 +3,7 @@
 
 	import { onMount } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { dismissable } from '$lib/dismissable';
 	import type { MediaPlayerElement } from 'vidstack/elements';
 
 	let { data } = $props();
@@ -178,7 +179,7 @@
 	</media-player>
 
 	<div class="mt-3 flex flex-wrap items-center gap-2">
-		<details class="dropdown">
+		<details class="dropdown" {@attach dismissable}>
 			<summary class="btn btn-ghost btn-sm">
 				Actions
 				<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">

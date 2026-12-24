@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto, invalidateAll } from '$app/navigation';
 	import ConvertMenuItem from '$lib/components/ConvertMenuItem.svelte';
+	import { dismissable } from '$lib/dismissable';
 
 	interface Props {
 		videoId: string;
@@ -60,6 +61,8 @@
 				downloadJob.status === 'downloading')
 	);
 	const watched = $derived(watchPercent > 95);
+	// Not while the menu is open, or the menu would be see-through too
+	const dimmed = $derived(!downloaded && !isQueued && !menuOpen);
 
 	function handleClick(e: MouseEvent | KeyboardEvent) {
 		if (menuOpen) return;
@@ -105,8 +108,9 @@
 		if (e.key === 'Enter' || e.key === ' ') handleClick(e);
 	}}
 	class="card relative cursor-pointer bg-base-200 transition hover:bg-base-300"
-	class:opacity-50={!downloaded && !isQueued}
-	class:grayscale={!downloaded && !isQueued}
+	class:opacity-50={dimmed}
+	class:grayscale={dimmed}
+	class:z-20={menuOpen}
 	role="link"
 	tabindex="0"
 >
@@ -167,11 +171,16 @@
 		</div>
 	</div>
 
-	<details class="dropdown absolute dropdown-end top-1 right-1 z-20" bind:open={menuOpen}>
+	<details
+		class="dropdown absolute dropdown-end top-1 right-1 z-20"
+		bind:open={menuOpen}
+		{@attach dismissable}
+	>
 		<summary
 			class="btn btn-circle bg-black/40 text-white btn-ghost btn-sm hover:bg-black/60"
 			aria-label="Video options"
 			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.stopPropagation()}
 		>
 			<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
 				<path
