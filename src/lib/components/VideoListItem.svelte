@@ -1,7 +1,6 @@
 <script lang="ts">
-	import { goto, invalidateAll } from '$app/navigation';
-	import ConvertMenuItem from '$lib/components/ConvertMenuItem.svelte';
-	import { dismissable } from '$lib/dismissable';
+	import { goto } from '$app/navigation';
+	import VideoMenu from '$lib/components/VideoMenu.svelte';
 
 	interface Props {
 		videoId: string;
@@ -39,11 +38,6 @@
 		badgeText
 	}: Props = $props();
 
-	const downloadBase = $derived(
-		`${uploadDate || 'unknown'}-${(uploader || 'unknown').replace(/[^a-zA-Z0-9]/g, '_')}-${title.replace(/[^a-zA-Z0-9]/g, '_')}-${videoId}`
-	);
-	const downloadFilename = $derived(`${downloadBase}.mp4`);
-
 	function formatDuration(s: number) {
 		const h = Math.floor(s / 3600);
 		const m = Math.floor((s % 3600) / 60);
@@ -72,32 +66,6 @@
 		} else {
 			ondownload?.();
 		}
-	}
-
-	async function deleteLocal() {
-		menuOpen = false;
-		await fetch(`/api/videos/${videoId}`, { method: 'DELETE' });
-		await invalidateAll();
-	}
-
-	async function markWatched() {
-		menuOpen = false;
-		await fetch('/api/progress', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id: videoId, markWatched: true })
-		});
-		await invalidateAll();
-	}
-
-	async function markUnwatched() {
-		menuOpen = false;
-		await fetch('/api/progress', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ id: videoId, markUnwatched: true })
-		});
-		await invalidateAll();
 	}
 </script>
 
@@ -173,13 +141,19 @@
 		</div>
 	</div>
 
-	<details class="dropdown dropdown-end z-20" bind:open={menuOpen} {@attach dismissable}>
-		<summary
-			class="btn btn-circle btn-ghost btn-xs"
-			aria-label="Video options"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
+	<VideoMenu
+		{videoId}
+		{title}
+		{uploader}
+		{uploadDate}
+		{watched}
+		{downloaded}
+		bind:open={menuOpen}
+		class="dropdown-end"
+		buttonClass="btn-circle btn-xs"
+		buttonLabel="Video options"
+	>
+		{#snippet button()}
 			<svg
 				class="h-3.5 w-3.5"
 				fill="none"
@@ -193,45 +167,6 @@
 					d="M12 6.75a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5ZM12 12.75a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5ZM12 18.75a.75.75 0 1 1 0-1.5.75.75 0 0 1 0 1.5Z"
 				/>
 			</svg>
-		</summary>
-		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-		<ul
-			class="dropdown-content menu z-30 w-56 rounded-box border bg-base-100 p-1 shadow-lg"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<li>
-				{#if watched}
-					<button onclick={markUnwatched}>Mark unwatched</button>
-				{:else}
-					<button onclick={markWatched}>Mark watched</button>
-				{/if}
-			</li>
-			<li>
-				<a
-					href="https://www.youtube.com/watch?v={videoId}"
-					target="_blank"
-					onclick={() => (menuOpen = false)}
-				>
-					Watch on YouTube
-				</a>
-			</li>
-			{#if downloaded}
-				<li>
-					<a
-						href="/api/media/{videoId}.mp4?download={encodeURIComponent(downloadFilename)}"
-						onclick={() => (menuOpen = false)}
-					>
-						Download mp4
-					</a>
-				</li>
-				{#if menuOpen}
-					<ConvertMenuItem {videoId} />
-				{/if}
-				<li>
-					<button class="text-error" onclick={deleteLocal}>Delete local file</button>
-				</li>
-			{/if}
-		</ul>
-	</details>
+		{/snippet}
+	</VideoMenu>
 </div>
