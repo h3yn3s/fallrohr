@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { spawn } from 'child_process';
+import { isEmptyChannel } from '$lib/channel-types';
 import { getDb } from '$lib/db';
+import { recordActivity } from '$lib/server/activity';
 import { ensureChannel, feedUrlFor, subscribeTo } from '$lib/server/channels';
 import { fetchAllFeeds, forgetFeed } from '$lib/server/feeds';
 import {
@@ -112,4 +114,38 @@ export async function POST({ request }) {
 	await fetchAllFeeds([channel]);
 
 	return json(channel, { status: 201 });
+}
+
+/**
+ * Remove those of the given channels that are empty. Ones that got a subscription
+ * or a download in the meantime stay. Video entries stay too, they hold the watch history.
+ */
+export async function DELETE({ request }) {
+	const { channelIds } = await request.json();
+	if (!Array.isArray(channelIds)) return json({ error: 'Missing channelIds' }, { status: 400 });
+
+	const db = await getDb();
+	const removed = db.data.channels.filter(
+		(c) =>
+			channelIds.includes(c.channelId) &&
+			isEmptyChannel({
+				subscribedAt: c.subscribedAt,
+				downloadedCount: db.data.videos.filter((v) => v.local && v.channelId === c.channelId).length
+			})
+	);
+	if (removed.length > 0) {
+		const ids = new Set(removed.map((c) => c.channelId));
+		db.data.channels = db.data.channels.filter((c) => !ids.has(c.channelId));
+		db.data.feedItems = db.data.feedItems.filter((f) => !ids.has(f.channelId));
+		await db.write();
+		recordActivity({
+			type: 'cleanup',
+			status: 'done',
+			title: `${removed.length} empty ${removed.length === 1 ? 'channel' : 'channels'}`,
+			source: 'You',
+			summary: 'You removed channels without a subscription or downloaded videos.',
+			facts: removed.map((c): [string, string] => ['Removed', c.channelName])
+		});
+	}
+	return json({ removed: removed.length });
 }
