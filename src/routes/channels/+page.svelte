@@ -5,6 +5,7 @@
 	import { updateChannel } from '$lib/channels';
 	import ChannelMenu from '$lib/components/ChannelMenu.svelte';
 	import ChannelStatus from '$lib/components/ChannelStatus.svelte';
+	import RemoveEmptyChannels from '$lib/components/RemoveEmptyChannels.svelte';
 	import { jobs } from '$lib/jobs.svelte';
 
 	let { data } = $props();
@@ -130,7 +131,11 @@
 						.join(', ')}
 				{/if}
 			</span>
-			<button class="btn btn-ghost btn-xs" onclick={checkNow} disabled={running}>Check now</button>
+			<div class="flex shrink-0 text-base-content/80">
+				{#if channels}<RemoveEmptyChannels {channels} />{/if}
+				<button class="btn btn-ghost btn-xs" onclick={checkNow} disabled={running}>Check now</button
+				>
+			</div>
 		</div>
 	{/if}
 

@@ -19,3 +19,8 @@ export interface ChannelSummary extends Channel {
 	downloadedCount: number;
 	totalCount: number;
 }
+
+/** Nothing would be lost by removing it: no subscription and no downloaded videos. */
+export function isEmptyChannel(channel: Pick<ChannelSummary, 'subscribedAt' | 'downloadedCount'>) {
+	return !channel.subscribedAt && channel.downloadedCount === 0;
+}
