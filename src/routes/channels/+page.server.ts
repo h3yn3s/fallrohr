@@ -1,79 +1,33 @@
 import { getDb } from '$lib/db';
+import type { ChannelSummary } from '$lib/channel-types';
 
-export interface ChannelSummary {
-	channelId: string;
-	channelName: string;
-	downloadedCount: number;
-	totalCount: number;
-	isSubscribed: boolean;
-}
-
-async function loadChannels() {
+async function loadChannels(): Promise<ChannelSummary[]> {
 	const db = await getDb();
+	const downloaded = new Set<string>();
+	const counts = new Map<string, { downloaded: number; feedOnly: number }>();
+	for (const c of db.data.channels) counts.set(c.channelId, { downloaded: 0, feedOnly: 0 });
 
-	const channelMap = new Map<
-		string,
-		{
-			name: string;
-			downloadedCount: number;
-			feedOnlyIds: Set<string>;
-			subscribed: boolean;
-		}
-	>();
-
-	function ensure(id: string, name: string) {
-		if (!id) return;
-		if (!channelMap.has(id)) {
-			const sub = db.data.subscriptions.find((s) => s.channelId === id);
-			channelMap.set(id, {
-				name: name || sub?.channelName || id,
-				downloadedCount: 0,
-				feedOnlyIds: new Set(),
-				subscribed: !!sub
-			});
-		}
-	}
-
-	// Gather from subscriptions
-	for (const sub of db.data.subscriptions) {
-		ensure(sub.channelId, sub.channelName);
-	}
-
-	// Gather from downloaded videos
 	for (const v of db.data.videos) {
-		if (!v.channelId) continue;
-		ensure(v.channelId, v.uploader);
-		const ch = channelMap.get(v.channelId)!;
-		if (v.local) {
-			ch.downloadedCount++;
-		}
+		if (!v.local) continue;
+		downloaded.add(v.id);
+		const count = counts.get(v.channelId);
+		if (count) count.downloaded++;
+	}
+	for (const item of db.data.feedItems) {
+		const count = counts.get(item.channelId);
+		if (count && !downloaded.has(item.videoId)) count.feedOnly++;
 	}
 
-	// Gather from feed items
-	for (const fi of db.data.feedItems) {
-		if (!fi.channelId) continue;
-		ensure(fi.channelId, fi.channelName);
-		const ch = channelMap.get(fi.channelId)!;
-		const isDownloaded = db.data.videos.some((v) => v.id === fi.videoId && v.local);
-		if (!isDownloaded) {
-			ch.feedOnlyIds.add(fi.videoId);
-		}
-	}
-
-	const channels: ChannelSummary[] = [];
-	for (const [channelId, data] of channelMap) {
-		channels.push({
-			channelId,
-			channelName: data.name,
-			downloadedCount: data.downloadedCount,
-			totalCount: data.downloadedCount + data.feedOnlyIds.size,
-			isSubscribed: data.subscribed
-		});
-	}
-
-	channels.sort((a, b) => a.channelName.localeCompare(b.channelName));
-
-	return channels;
+	return db.data.channels
+		.map((c) => {
+			const count = counts.get(c.channelId)!;
+			return {
+				...c,
+				downloadedCount: count.downloaded,
+				totalCount: count.downloaded + count.feedOnly
+			};
+		})
+		.sort((a, b) => a.channelName.localeCompare(b.channelName));
 }
 
 export function load() {

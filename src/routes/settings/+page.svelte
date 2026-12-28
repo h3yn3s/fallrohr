@@ -295,7 +295,8 @@
 			<div>
 				<h3 class="font-semibold">Auto-cleanup</h3>
 				<p class="text-sm text-base-content/60">
-					Per auto-download channel, how many videos to keep locally. Oldest are removed first.
+					How many videos to keep for each channel with auto-download. Oldest are removed first. A
+					channel's page can set its own numbers. Videos of other channels are never removed.
 				</p>
 			</div>
 			<div class="flex flex-col gap-3">

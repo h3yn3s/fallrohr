@@ -5,6 +5,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
 import { generateThumbnail, probeResolution, probeDuration } from '$lib/server/media';
+import { channelIdForVideo } from '$lib/server/channels';
 import { runCleanup } from '$lib/server/cleanup';
 import { recordActivity } from '$lib/server/activity';
 import { formatBytes } from '$lib/format';
@@ -82,7 +83,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		last_watched_at: '',
 		local: true,
 		seen: false,
-		channelId: ''
+		channelId: channelIdForVideo(db.data, '', uploader)
 	};
 
 	db.data.videos.push(meta);

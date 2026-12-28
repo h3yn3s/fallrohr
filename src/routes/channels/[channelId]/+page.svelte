@@ -1,5 +1,9 @@
 <script lang="ts">
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
+	import type { Channel } from '$lib/channel-types';
+	import { updateChannel } from '$lib/channels';
+	import ChannelMenu from '$lib/components/ChannelMenu.svelte';
+	import ChannelStatus from '$lib/components/ChannelStatus.svelte';
 	import VideoCard from '$lib/components/VideoCard.svelte';
 	import VideoListItem from '$lib/components/VideoListItem.svelte';
 	import { jobs } from '$lib/jobs.svelte';
@@ -38,6 +42,21 @@
 		);
 	}
 
+	const keepLimits = [
+		{ key: 'keepUnwatched', label: 'Keep unwatched' },
+		{ key: 'keepWatched', label: 'Keep watched' }
+	] as const;
+
+	/** An empty field uses the default from the settings. */
+	function setKeep(ch: Channel, key: 'keepUnwatched' | 'keepWatched', input: HTMLInputElement) {
+		const value = input.valueAsNumber;
+		if (input.value !== '' && !(Number.isInteger(value) && value >= 0)) {
+			input.value = String(ch[key] ?? '');
+			return;
+		}
+		void updateChannel(ch.channelId, { [key]: input.value === '' ? null : value });
+	}
+
 	const containerClass = $derived(
 		viewMode === 'grid'
 			? 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'
@@ -59,7 +78,7 @@
 		</div>
 	{:else}
 		<div class="flex items-center gap-3">
-			<a href="/channels" class="btn btn-ghost btn-sm">
+			<a href="/channels" class="btn btn-ghost btn-sm" aria-label="Back to channels">
 				<svg
 					class="h-4 w-4"
 					fill="none"
@@ -70,11 +89,58 @@
 					<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" />
 				</svg>
 			</a>
-			<h1 class="text-2xl font-bold">{channel.channelName}</h1>
-			{#if channel.isSubscribed}
-				<span class="badge badge-sm badge-primary">Subscribed</span>
+			<div class="flex min-w-0 flex-1 items-center gap-1">
+				<h1 class="truncate text-2xl font-bold">{channel.channelName}</h1>
+				{#if channel.info}<ChannelStatus channel={channel.info} />{/if}
+			</div>
+			{#if channel.info}
+				{@const info = channel.info}
+				{#if info.feedUrl && !info.subscribedAt}
+					<button
+						class="btn btn-sm btn-primary"
+						onclick={() => updateChannel(info.channelId, { subscribed: true })}
+					>
+						Subscribe
+					</button>
+				{/if}
+				<ChannelMenu channel={info} onremoved={() => goto('/channels')} />
 			{/if}
 		</div>
+
+		{#if channel.info?.subscribedAt}
+			{@const info = channel.info}
+			{@const defaults = channel.defaults}
+			<div class="flex flex-col gap-3 rounded-box bg-base-200 p-4 text-sm">
+				<label class="flex cursor-pointer items-center justify-between gap-3">
+					Download new videos automatically
+					<input
+						type="checkbox"
+						class="toggle toggle-primary toggle-sm"
+						checked={info.autoDownload ?? false}
+						onchange={(e) =>
+							updateChannel(info.channelId, { autoDownload: e.currentTarget.checked })}
+					/>
+				</label>
+				{#if info.autoDownload}
+					{#each keepLimits as { key, label } (key)}
+						<label class="flex items-center justify-between gap-3">
+							{label}
+							<input
+								type="number"
+								min="0"
+								class="input input-sm w-32 text-center"
+								placeholder="Default ({defaults[key]})"
+								value={info[key] ?? ''}
+								onchange={(e) => setKeep(info, key, e.currentTarget)}
+							/>
+						</label>
+					{/each}
+					<p class="text-xs text-base-content/60">
+						The oldest downloads beyond these numbers are deleted after the next check or download.
+					</p>
+				{/if}
+			</div>
+		{/if}
 
 		{#if channel.items.length === 0}
 			<p class="py-12 text-center text-base-content/50">No videos from this channel.</p>

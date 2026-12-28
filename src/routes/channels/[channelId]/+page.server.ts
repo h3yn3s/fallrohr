@@ -1,4 +1,5 @@
 import { getDb } from '$lib/db';
+import { findChannel } from '$lib/server/channels';
 import { fetchAllFeeds } from '$lib/server/feeds';
 
 function buildChannelData(channelId: string) {
@@ -7,7 +8,7 @@ function buildChannelData(channelId: string) {
 	// getDb() returns a cached singleton after first await, so we can
 	// safely use the synchronous result in subsequent calls.
 	return db.then((db) => {
-		const sub = db.data.subscriptions.find((s) => s.channelId === channelId);
+		const info = findChannel(db.data, channelId) ?? null;
 		const videos = db.data.videos.filter((v) => v.channelId === channelId);
 		const downloadedIds = new Set(videos.filter((v) => v.local).map((v) => v.id));
 
@@ -47,17 +48,19 @@ function buildChannelData(channelId: string) {
 			(a, b) => new Date(b.published).getTime() - new Date(a.published).getTime()
 		);
 
-		const channelName = sub?.channelName || videos[0]?.uploader || channelId;
+		const channelName = info?.channelName || videos[0]?.uploader || channelId;
 
-		return { channelId, channelName, items: allItems, isSubscribed: !!sub };
+		const { keepUnwatched, keepWatched } = db.data.settings;
+
+		return { channelName, items: allItems, info, defaults: { keepUnwatched, keepWatched } };
 	});
 }
 
 async function refreshChannel(channelId: string) {
 	const db = await getDb();
-	const sub = db.data.subscriptions.find((s) => s.channelId === channelId);
-	if (sub) {
-		await fetchAllFeeds([sub]);
+	const channel = findChannel(db.data, channelId);
+	if (channel?.subscribedAt) {
+		await fetchAllFeeds([channel]);
 	}
 	return buildChannelData(channelId);
 }

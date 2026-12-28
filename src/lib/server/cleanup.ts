@@ -66,25 +66,21 @@ export function removeLegacyAudioFiles() {
 	}
 }
 
-/** Apply the keep limits. `trigger` says in the history what caused the run. */
+/**
+ * Apply the keep limits to channels with auto-download. Videos of other channels
+ * were picked by hand and stay. `trigger` says in the history what caused the run.
+ */
 export async function runCleanup(trigger: string) {
 	const db = await getDb();
-	const { keepUnwatched, keepWatched } = db.data.settings;
-
-	// Only consider videos that are still local
-	const localVideos = db.data.videos.filter((v) => v.local);
-
-	// Group by uploader (channel)
-	const byChannel: Record<string, VideoMeta[]> = {};
-	for (const video of localVideos) {
-		const ch = video.uploader || 'Unknown';
-		if (!byChannel[ch]) byChannel[ch] = [];
-		byChannel[ch].push(video);
-	}
-
+	const { settings } = db.data;
 	let cleaned = 0;
 
-	for (const [channel, videos] of Object.entries(byChannel)) {
+	for (const channel of db.data.channels) {
+		if (!channel.subscribedAt || !channel.autoDownload) continue;
+		const keepUnwatched = channel.keepUnwatched ?? settings.keepUnwatched;
+		const keepWatched = channel.keepWatched ?? settings.keepWatched;
+		const videos = db.data.videos.filter((v) => v.local && v.channelId === channel.channelId);
+
 		const watched = videos
 			.filter(isWatched)
 			.sort((a, b) => new Date(b.downloaded_at).getTime() - new Date(a.downloaded_at).getTime());
@@ -99,7 +95,7 @@ export async function runCleanup(trigger: string) {
 				removeVideoFiles(
 					v,
 					`Auto-cleanup (${trigger})`,
-					`Watched. Only the ${keepWatched} newest watched videos of ${channel} are kept.`
+					`Watched. Only the ${keepWatched} newest watched videos of ${channel.channelName} are kept.`
 				);
 				v.local = false;
 				cleaned++;
@@ -112,7 +108,7 @@ export async function runCleanup(trigger: string) {
 				removeVideoFiles(
 					v,
 					`Auto-cleanup (${trigger})`,
-					`Not watched yet. Only the ${keepUnwatched} newest unwatched videos of ${channel} are kept.`
+					`Not watched yet. Only the ${keepUnwatched} newest unwatched videos of ${channel.channelName} are kept.`
 				);
 				v.local = false;
 				cleaned++;

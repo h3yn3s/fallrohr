@@ -7,20 +7,9 @@ export async function search(q: string): Promise<SearchResults> {
 	const db = await getDb();
 	const needle = q.toLowerCase();
 
-	// Channels from subscriptions, videos and feed items (same sources as the channels page)
-	const channelMap = new Map<string, ChannelHit>();
-	function ensureChannel(id: string, name: string) {
-		if (!id || !name || channelMap.has(id)) return;
-		channelMap.set(id, {
-			channelId: id,
-			channelName: name,
-			downloadedCount: 0,
-			isSubscribed: db.data.subscriptions.some((s) => s.channelId === id)
-		});
-	}
-	for (const sub of db.data.subscriptions) ensureChannel(sub.channelId, sub.channelName);
-	for (const v of db.data.videos) ensureChannel(v.channelId, v.uploader);
-	for (const fi of db.data.feedItems) ensureChannel(fi.channelId, fi.channelName);
+	const channelMap = new Map<string, ChannelHit>(
+		db.data.channels.map((c) => [c.channelId, { ...c, downloadedCount: 0 }])
+	);
 	for (const v of db.data.videos) {
 		if (v.local && v.channelId) {
 			const ch = channelMap.get(v.channelId);

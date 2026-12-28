@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { afterNavigate, invalidateAll } from '$app/navigation';
+	import ChannelStatusIcon from '$lib/components/ChannelStatusIcon.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import VideoListItem from '$lib/components/VideoListItem.svelte';
 	import { jobs } from '$lib/jobs.svelte';
@@ -163,7 +164,7 @@
 					<div class="flex flex-col gap-1">
 						{#each results.channels as ch (ch.channelId)}
 							<a
-								href="/channels/{ch.channelId}"
+								href="/channels/{encodeURIComponent(ch.channelId)}"
 								class="flex items-center gap-3 rounded-lg bg-base-200 px-3 py-2 transition hover:bg-base-300"
 							>
 								<div class="placeholder avatar">
@@ -175,12 +176,12 @@
 									</div>
 								</div>
 								<div class="flex min-w-0 flex-1 flex-col">
-									<span class="truncate text-sm font-medium">{ch.channelName}</span>
+									<span class="flex items-center gap-1.5">
+										<span class="truncate text-sm font-medium">{ch.channelName}</span>
+										<ChannelStatusIcon channel={ch} />
+									</span>
 									<span class="text-xs text-base-content/50">{ch.downloadedCount} downloaded</span>
 								</div>
-								{#if ch.isSubscribed}
-									<span class="badge badge-sm badge-primary">Subscribed</span>
-								{/if}
 							</a>
 						{/each}
 					</div>
