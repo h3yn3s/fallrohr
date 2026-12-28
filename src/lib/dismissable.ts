@@ -7,8 +7,8 @@ export function dismissable(menu: HTMLDetailsElement) {
 		if (!menu.open || !(e.target instanceof Element) || menu.contains(e.target)) return;
 		menu.open = false;
 		// A click that dismisses the menu must not also open or download the video
-		// it lands on. Another menu's button still works.
-		if (e.target.closest('[role="link"]') && !e.target.closest('summary')) {
+		// or channel it lands on. Another menu's button still works.
+		if (e.target.closest('[role="link"], [data-row-link]') && !e.target.closest('summary')) {
 			e.preventDefault();
 			e.stopPropagation();
 		}

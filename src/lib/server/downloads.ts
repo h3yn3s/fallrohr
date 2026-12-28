@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { mkdirSync, writeFileSync, unlinkSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { getDb, DOWNLOAD_DIR, type VideoMeta } from '$lib/db';
+import { channelIdForVideo } from '$lib/server/channels';
 import { runCleanup } from '$lib/server/cleanup';
 import { generateThumbnail, probeResolution } from '$lib/server/media';
 import { enqueueConversion, cancelConversion } from '$lib/server/convert';
@@ -757,7 +758,11 @@ function runSingleVideo(job: DownloadJob) {
 						last_watched_at: existing?.last_watched_at ?? '',
 						local: true,
 						seen: false,
-						channelId: (info.channel_id ?? '') as string
+						channelId: channelIdForVideo(
+							db.data,
+							(info.channel_id ?? '') as string,
+							(info.uploader ?? info.channel ?? '') as string
+						)
 					};
 
 					db.data.videos = db.data.videos.filter((v) => v.id !== videoId);
@@ -795,7 +800,11 @@ function runSingleVideo(job: DownloadJob) {
 							last_watched_at: '',
 							local: false,
 							seen: true,
-							channelId: (info.channel_id ?? '') as string
+							channelId: channelIdForVideo(
+								db.data,
+								(info.channel_id ?? '') as string,
+								(info.uploader ?? info.channel ?? '') as string
+							)
 						});
 						await db.write();
 					}

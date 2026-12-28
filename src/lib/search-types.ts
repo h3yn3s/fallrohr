@@ -1,8 +1,7 @@
-export interface ChannelHit {
-	channelId: string;
-	channelName: string;
+import type { Channel } from '$lib/channel-types';
+
+export interface ChannelHit extends Channel {
 	downloadedCount: number;
-	isSubscribed: boolean;
 }
 
 export interface VideoHit {
