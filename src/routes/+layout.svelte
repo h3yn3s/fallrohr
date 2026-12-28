@@ -134,7 +134,6 @@
 			<div class="navbar-start">
 				<!-- Burger dropdown (small screens) -->
 				<div class="dropdown sm:hidden">
-					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 					<div tabindex="0" role="button" class="btn btn-ghost btn-sm">
 						<svg
 							class="h-5 w-5"
@@ -155,7 +154,7 @@
 						tabindex="0"
 						class="dropdown-content menu z-10 mt-2 w-52 rounded-box bg-base-100 p-2 shadow"
 					>
-						{#each navItems as item}
+						{#each navItems as item (item.href)}
 							<li>
 								<a href={item.href} class:active={isActive(item.href)}>{item.label}</a>
 							</li>
@@ -173,7 +172,7 @@
 			</div>
 			<div class="navbar-center hidden sm:flex">
 				<div class="flex gap-1">
-					{#each navItems as item}
+					{#each navItems as item (item.href)}
 						<a href={item.href} class="btn btn-ghost btn-sm" class:btn-active={isActive(item.href)}>
 							{item.label}
 						</a>

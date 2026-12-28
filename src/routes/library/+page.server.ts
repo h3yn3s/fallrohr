@@ -1,4 +1,4 @@
-import { getDb, type VideoMeta } from '$lib/db';
+import { getDb } from '$lib/db';
 
 async function loadLibrary() {
 	const db = await getDb();

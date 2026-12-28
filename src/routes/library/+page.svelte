@@ -78,11 +78,11 @@
 
 	{#await data.library}
 		<div class="flex flex-col gap-8">
-			{#each Array(2) as _}
+			{#each Array(2).keys() as i (i)}
 				<div>
 					<div class="mb-3 h-6 w-32 skeleton"></div>
 					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-						{#each Array(3) as _}
+						{#each Array(3).keys() as i (i)}
 							<div class="flex flex-col gap-2">
 								<div class="aspect-video w-full skeleton rounded-lg"></div>
 								<div class="h-4 w-3/4 skeleton"></div>
@@ -112,7 +112,7 @@
 			{#if library.channelNames.length > 1}
 				<select class="select select-sm" bind:value={channelFilter}>
 					<option value="">All channels</option>
-					{#each library.channelNames as ch}
+					{#each library.channelNames as ch (ch)}
 						<option value={ch}>{ch}</option>
 					{/each}
 				</select>

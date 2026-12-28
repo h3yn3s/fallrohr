@@ -68,7 +68,7 @@
 	{#if !channel}
 		<div class="h-8 w-48 skeleton"></div>
 		<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-			{#each Array(6) as _}
+			{#each Array(6).keys() as i (i)}
 				<div class="flex flex-col gap-2">
 					<div class="aspect-video w-full skeleton rounded-lg"></div>
 					<div class="h-4 w-3/4 skeleton"></div>
@@ -158,7 +158,6 @@
 							downloaded={item.downloaded}
 							watchPercent={item.watchPercent}
 							downloadJob={jobForVideo(item.videoId)}
-							url={item.url}
 							ondownload={() =>
 								fetch(
 									`/api/download?url=${encodeURIComponent(item.url)}&videoId=${encodeURIComponent(item.videoId)}`
@@ -177,7 +176,6 @@
 							downloaded={item.downloaded}
 							watchPercent={item.watchPercent}
 							downloadJob={jobForVideo(item.videoId)}
-							url={item.url}
 							ondownload={() =>
 								fetch(
 									`/api/download?url=${encodeURIComponent(item.url)}&videoId=${encodeURIComponent(item.videoId)}`

@@ -5,8 +5,6 @@ import { getFeedCheckStatus } from '$lib/server/cron';
 import { subscribe } from '$lib/server/events';
 import { getYoutubeBlock } from '$lib/server/youtube';
 
-let activeConnections = 0;
-
 export function GET({ url }) {
 	const videoUrl = url.searchParams.get('url');
 
@@ -29,7 +27,6 @@ export function GET({ url }) {
 	const encoder = new TextEncoder();
 	let unsubscribe: () => void;
 	let heartbeat: ReturnType<typeof setInterval>;
-	activeConnections++;
 
 	const stream = new ReadableStream({
 		start(controller) {
@@ -62,7 +59,6 @@ export function GET({ url }) {
 	});
 
 	function cleanup() {
-		activeConnections--;
 		clearInterval(heartbeat);
 		unsubscribe?.();
 	}

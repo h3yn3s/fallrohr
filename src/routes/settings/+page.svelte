@@ -88,7 +88,7 @@
 
 	{#await data.page}
 		<div class="stats w-full stats-horizontal shadow">
-			{#each Array(5) as _}
+			{#each Array(5).keys() as i (i)}
 				<div class="stat">
 					<div class="h-3 w-16 skeleton"></div>
 					<div class="mt-1 h-6 w-12 skeleton"></div>
@@ -99,7 +99,7 @@
 		<div class="flex flex-col gap-4">
 			<div class="h-5 w-32 skeleton"></div>
 			<div class="flex gap-2">
-				{#each Array(4) as _}
+				{#each Array(4).keys() as i (i)}
 					<div class="h-8 w-20 skeleton"></div>
 				{/each}
 			</div>
@@ -176,7 +176,7 @@
 				<p class="text-sm text-base-content/60">Maximum resolution target for new downloads.</p>
 			</div>
 			<div class="flex flex-wrap gap-2">
-				{#each resolutionOptions as opt}
+				{#each resolutionOptions as opt (opt.value)}
 					<button
 						class="btn btn-sm"
 						class:btn-primary={settings.maxResolution === opt.value}
@@ -213,7 +213,7 @@
 			<div>
 				<p class="mb-2 text-sm">Chromecast model</p>
 				<div class="flex flex-wrap gap-2">
-					{#each castTargets as t}
+					{#each castTargets as t (t.value)}
 						<button
 							class="btn btn-sm"
 							class:btn-primary={settings.castTarget === t.value}
@@ -232,7 +232,7 @@
 			<div>
 				<p class="mb-2 text-sm">CPU threads for re-encoding</p>
 				<div class="flex flex-wrap gap-2">
-					{#each threadOptions as n}
+					{#each threadOptions as n (n)}
 						<button
 							class="btn btn-sm"
 							class:btn-primary={settings.conversionThreads === n}
@@ -283,7 +283,7 @@
 						</button>
 					</div>
 					<ul class="max-h-32 overflow-auto text-xs text-base-content/60">
-						{#each failedConversions as f}
+						{#each failedConversions as f (f.id)}
 							<li class="truncate" title={f.error}>{f.title}</li>
 						{/each}
 					</ul>

@@ -273,7 +273,7 @@ function jobLog(job: DownloadJob, msg: string) {
 }
 
 // Throttled progress updates — yt-dlp can emit dozens of progress lines per second
-let pendingUpdates = new Map<number, DownloadJob>();
+const pendingUpdates = new Map<number, DownloadJob>();
 let updateFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleUpdateFlush() {
