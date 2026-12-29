@@ -8,7 +8,7 @@ export function load({ locals }) {
 }
 
 export const actions = {
-	login: async ({ request, cookies, url }) => {
+	login: async ({ request, cookies }) => {
 		const form = await request.formData();
 		const username = form.get('username')?.toString() ?? '';
 		const password = form.get('password')?.toString() ?? '';

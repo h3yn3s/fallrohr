@@ -20,7 +20,7 @@
 
 {#snippet skeleton()}
 	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-		{#each Array(3) as _}
+		{#each Array(3).keys() as i (i)}
 			<div class="flex flex-col gap-2">
 				<div class="aspect-video w-full skeleton rounded-lg"></div>
 				<div class="h-4 w-3/4 skeleton"></div>

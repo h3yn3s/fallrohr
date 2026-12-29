@@ -202,7 +202,6 @@
 								downloaded={video.downloaded}
 								watchPercent={video.watchPercent}
 								downloadJob={jobForVideo(video.id)}
-								url={video.url}
 								ondownload={() => download(video)}
 								uploadDate={video.upload_date}
 								uploader={video.uploader}

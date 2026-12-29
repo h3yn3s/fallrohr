@@ -13,7 +13,6 @@
 		downloaded?: boolean;
 		watchPercent?: number;
 		downloadJob?: { status: string; progress: number } | null;
-		url?: string;
 		ondownload?: () => void;
 		uploadDate?: string;
 		uploader?: string;
@@ -31,7 +30,6 @@
 		downloaded = false,
 		watchPercent = 0,
 		downloadJob = null,
-		url,
 		ondownload,
 		uploadDate = '',
 		uploader = '',
@@ -69,7 +67,6 @@
 	}
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	onclick={handleClick}
 	onkeydown={(e) => {
